@@ -23,11 +23,12 @@ PWA (web/)  →  HTTPS  →  Thin API (api/)  →  LLM | STT | TTS  (отдел�
 
 Ключи провайдеров только на бэкенде. Скопируйте [`.env.example`](.env.example) в `api/.env` и заполните `LLM_*`. Файл `.env` и `api/data/*.db` в git не коммитить.
 
-## Этап 1 (сейчас)
+## Этап 2 (сейчас)
 
 - Выбор пола ассистента → имя + `voice_id` в SQLite
-- Текстовый чат через реальный LLM (`POST /chat`)
-- `GET /me`, `POST /onboarding`; `/stt` и `/tts` пока заглушки
+- Сессии: `POST /sessions` (если есть открытая — вернуть её), `POST /sessions/{id}/end` → LLM-extract → merge фактов
+- Текстовый чат: `POST /chat` с обязательным `session_id`; реплики на сервере
+- `GET /me` включает `active_session` (с сообщениями); `/stt` и `/tts` пока заглушки
 
 ## Запуск
 

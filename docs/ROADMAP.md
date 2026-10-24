@@ -123,4 +123,4 @@ mic → /stt → text → /chat → LLM → reply → /tts → audio
 
 ## Текущее состояние репозитория
 
-**Этап 1 сделан:** онбординг (пол → имя/`voice_id`), SQLite-профили, текстовый `/chat` через LLM-модуль, UI выбора пола + чат. `/stt` и `/tts` — заглушки. Следующее — **этап 2** (сессии и дистилляция фактов).
+**Этап 2 сделан:** сессии (`POST /sessions`, `POST /sessions/{id}/end`), сообщения в SQLite, LLM-extract → merge в `user.notes` / `user.interests` / `assistant.self_facts`, чат с обязательным `session_id` и актуальными фактами в system prompt. UI: «结束会话» и новая сессия. `/stt` и `/tts` — заглушки. Следующее — **этап 3** (TTS).

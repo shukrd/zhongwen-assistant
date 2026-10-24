@@ -1,4 +1,4 @@
-"""Thin BFF for zhongwen-assistant. Stage 1: onboarding + text LLM chat."""
+"""Thin BFF for zhongwen-assistant. Stage 2: sessions + fact memory."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from httpx import HTTPError
 from pydantic import BaseModel, Field
@@ -26,7 +26,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="zhongwen-assistant", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="zhongwen-assistant", version="0.2.0", lifespan=lifespan)
 
 _cors = os.getenv("CORS_ORIGINS", "http://localhost:5173")
 app.add_middleware(
@@ -53,20 +53,45 @@ class MeResponse(BaseModel):
     assistant: dict[str, Any] | None
     user: dict[str, Any]
     needs_onboarding: bool
+    active_session: dict[str, Any] | None = None
+
+
+class CreateSessionRequest(BaseModel):
+    seed_messages: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="Optional opening messages (e.g. greeting) when creating a new session",
+    )
+
+
+class CreateSessionResponse(BaseModel):
+    session: dict[str, Any]
+    created: bool
+    note: str = (
+        "If an open session already exists, it is returned (created=false) "
+        "instead of opening a second one."
+    )
 
 
 class ChatRequest(BaseModel):
+    session_id: str
     message: str
     level: str | None = Field(
         default=None, description="Optional override; defaults to user profile level"
     )
-    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
     reply: str
     pinyin: str | None = None
     level: str
+    session_id: str
+
+
+class EndSessionResponse(BaseModel):
+    session: dict[str, Any]
+    assistant: dict[str, Any]
+    user: dict[str, Any]
+    added: dict[str, list[str]]
 
 
 class SttResponse(BaseModel):
@@ -91,6 +116,23 @@ def _llm_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"LLM request failed: {exc}")
 
 
+def _require_assistant() -> db.Assistant:
+    assistant = db.get_assistant()
+    if assistant is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Onboarding required. POST /onboarding with gender first.",
+        )
+    return assistant
+
+
+def _active_session_payload() -> dict[str, Any] | None:
+    session = db.get_open_session()
+    if session is None:
+        return None
+    return db.session_to_dict(session, include_messages=True)
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -104,6 +146,7 @@ def me() -> MeResponse:
         assistant=db.assistant_to_dict(assistant) if assistant else None,
         user=db.user_to_dict(user),
         needs_onboarding=assistant is None,
+        active_session=_active_session_payload(),
     )
 
 
@@ -146,25 +189,119 @@ async def onboarding(body: OnboardingRequest) -> OnboardingResponse:
     )
 
 
+@app.post("/sessions", response_model=CreateSessionResponse)
+def create_session(
+    body: CreateSessionRequest = Body(default_factory=CreateSessionRequest),
+) -> CreateSessionResponse:
+    """Create an open session, or return the existing open one.
+
+    Policy: at most one open session per user. If one exists, return it
+    (created=false) — do not 409. Seed messages apply only when creating new.
+    """
+    _require_assistant()
+    existing = db.get_open_session()
+    if existing is not None:
+        return CreateSessionResponse(
+            session=db.session_to_dict(existing, include_messages=True),
+            created=False,
+        )
+
+    session = db.create_session()
+    for item in body.seed_messages:
+        role = item.get("role")
+        content = (item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            db.add_message(session.id, role, content)
+
+    return CreateSessionResponse(
+        session=db.session_to_dict(session, include_messages=True),
+        created=True,
+    )
+
+
+@app.post("/sessions/{session_id}/end", response_model=EndSessionResponse)
+async def end_session(session_id: str) -> EndSessionResponse:
+    assistant = _require_assistant()
+    session = db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.ended_at is not None:
+        raise HTTPException(status_code=409, detail="Session already ended")
+
+    msgs = db.get_session_messages(session_id)
+    transcript = [{"role": m.role, "content": m.content} for m in msgs]
+
+    try:
+        extracted = await llm.extract_session_facts(transcript)
+    except llm.LlmNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise _llm_http_error(exc) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    user = db.get_user()
+    new_notes, added_notes = db.merge_string_list(user.notes, extracted.user_notes)
+    new_interests, added_interests = db.merge_string_list(
+        user.interests, extracted.user_interests
+    )
+    new_facts, added_facts = db.merge_string_list(
+        assistant.self_facts, extracted.assistant_self_facts
+    )
+
+    set_display = False
+    display_name = user.display_name
+    if extracted.user_display_name and not user.display_name:
+        display_name = extracted.user_display_name
+        set_display = True
+
+    user = db.update_user_profile(
+        notes=new_notes,
+        interests=new_interests,
+        display_name=display_name,
+        set_display_name=set_display,
+    )
+    assistant = db.update_assistant_self_facts(new_facts)
+    session = db.end_session(session_id)
+
+    return EndSessionResponse(
+        session=db.session_to_dict(session),
+        assistant=db.assistant_to_dict(assistant),
+        user=db.user_to_dict(user),
+        added={
+            "user_notes": added_notes,
+            "user_interests": added_interests,
+            "assistant_self_facts": added_facts,
+        },
+    )
+
+
 @app.post("/chat", response_model=ChatResponse)
 async def chat(body: ChatRequest) -> ChatResponse:
-    assistant = db.get_assistant()
-    if assistant is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Onboarding required. POST /onboarding with gender first.",
-        )
+    assistant = _require_assistant()
+    session = db.get_session(body.session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.ended_at is not None:
+        raise HTTPException(status_code=409, detail="Session already ended")
+
     user = db.get_user()
     level = body.level or user.level
-    system = llm.build_system_prompt(assistant, user)
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="message is empty")
 
-    history: list[dict[str, str]] = []
-    for item in body.history[-20:]:
-        role = item.get("role")
-        content = item.get("content")
-        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
-            history.append({"role": role, "content": content.strip()})
-    history.append({"role": "user", "content": body.message.strip()})
+    db.add_message(session.id, "user", message)
+
+    stored = db.get_session_messages(session.id)
+    history = [
+        {"role": m.role, "content": m.content}
+        for m in stored
+        if m.role in ("user", "assistant")
+    ]
+    # Keep prompt bounded; DB still has full session history for extract.
+    history = history[-40:]
+    system = llm.build_system_prompt(assistant, user)
 
     try:
         reply = await llm.chat_completion(system=system, messages=history)
@@ -175,7 +312,8 @@ async def chat(body: ChatRequest) -> ChatResponse:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    return ChatResponse(reply=reply, pinyin=None, level=level)
+    db.add_message(session.id, "assistant", reply)
+    return ChatResponse(reply=reply, pinyin=None, level=level, session_id=session.id)
 
 
 @app.post("/stt", response_model=SttResponse)

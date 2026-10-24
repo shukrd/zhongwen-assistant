@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 
 import pytest
@@ -26,13 +27,33 @@ def llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def mock_llm(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Replace chat_completion; records calls."""
+    """Replace chat_completion; records calls. Extract JSON when extract prompt used."""
     calls: list[dict] = []
 
-    async def fake_chat_completion(*, system: str, messages: list[dict[str, str]]) -> str:
-        calls.append({"system": system, "messages": messages})
+    async def fake_chat_completion(
+        *,
+        system: str,
+        messages: list[dict[str, str]],
+        temperature: float = 0.7,
+    ) -> str:
+        calls.append(
+            {"system": system, "messages": messages, "temperature": temperature}
+        )
+        if "信息抽取" in system or "提取事实" in (messages[-1].get("content") if messages else ""):
+            return json.dumps(
+                {
+                    "user_notes": ["住在上海"],
+                    "user_interests": ["喜欢喝茶"],
+                    "user_display_name": None,
+                    "assistant_self_facts": ["喜欢看书"],
+                },
+                ensure_ascii=False,
+            )
         if any("自我介绍" in m.get("content", "") for m in messages):
             return "你好！我是小美。我们一起学中文吧！"
+        # Second-session style: echo whether memory appears in system prompt.
+        if "住在上海" in system or "喜欢看书" in system:
+            return "我记得你住在上海。我也喜欢看书。"
         return "你好！今天天气很好。"
 
     monkeypatch.setattr(llm, "chat_completion", fake_chat_completion)

@@ -1,4 +1,4 @@
-"""Stage-1 API: onboarding, profiles, chat (LLM mocked)."""
+"""Stage-1/2 API: onboarding, sessions, chat, fact extract (LLM mocked)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ def test_me_needs_onboarding(client: TestClient) -> None:
     data = r.json()
     assert data["needs_onboarding"] is True
     assert data["assistant"] is None
+    assert data["active_session"] is None
     assert data["user"]["id"] == "default"
     assert data["user"]["level"] == "hsk1"
 
@@ -67,29 +68,64 @@ def test_onboarding_without_llm_config_returns_503(
     assert db.get_assistant() is None
 
 
-def test_chat_requires_onboarding(client: TestClient) -> None:
-    r = client.post("/chat", json={"message": "你好"})
+def test_sessions_require_onboarding(client: TestClient) -> None:
+    r = client.post("/sessions", json={})
     assert r.status_code == 400
+
+
+def test_create_session_returns_existing_open(client: TestClient) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    first = client.post(
+        "/sessions",
+        json={"seed_messages": [{"role": "assistant", "content": "你好！"}]},
+    ).json()
+    assert first["created"] is True
+    assert first["session"]["ended_at"] is None
+    assert len(first["session"]["messages"]) == 1
+
+    second = client.post("/sessions", json={}).json()
+    assert second["created"] is False
+    assert second["session"]["id"] == first["session"]["id"]
+    assert len(second["session"]["messages"]) == 1
+
+    me = client.get("/me").json()
+    assert me["active_session"]["id"] == first["session"]["id"]
+
+
+def test_chat_requires_onboarding(client: TestClient) -> None:
+    r = client.post(
+        "/chat",
+        json={"session_id": "missing", "message": "你好"},
+    )
+    assert r.status_code == 400
+
+
+def test_chat_requires_session(client: TestClient) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    r = client.post("/chat", json={"message": "你好"})
+    assert r.status_code == 422
 
 
 def test_chat_returns_llm_reply(client: TestClient, mock_llm: list) -> None:
     client.post("/onboarding", json={"gender": "female"})
+    session = client.post("/sessions", json={}).json()["session"]
     mock_llm.clear()
 
     r = client.post(
         "/chat",
-        json={
-            "message": "你好",
-            "history": [{"role": "assistant", "content": "你好！我是小美。"}],
-        },
+        json={"session_id": session["id"], "message": "你好"},
     )
     assert r.status_code == 200
     data = r.json()
     assert data["reply"]
     assert data["level"] == "hsk1"
-    assert "stub" not in data
+    assert data["session_id"] == session["id"]
     assert mock_llm
     assert mock_llm[-1]["messages"][-1] == {"role": "user", "content": "你好"}
+
+    me = client.get("/me").json()
+    roles = [m["role"] for m in me["active_session"]["messages"]]
+    assert roles == ["user", "assistant"]
 
 
 def test_chat_without_llm_config_returns_503(
@@ -97,13 +133,115 @@ def test_chat_without_llm_config_returns_503(
 ) -> None:
     with TestClient(app) as client:
         client.post("/onboarding", json={"gender": "female"})
+        session_id = client.post("/sessions", json={}).json()["session"]["id"]
 
         async def failing_chat(**_kwargs: object) -> str:
             raise llm.LlmNotConfiguredError("LLM is not configured")
 
         monkeypatch.setattr(llm, "chat_completion", failing_chat)
-        r = client.post("/chat", json={"message": "你好"})
+        r = client.post(
+            "/chat",
+            json={"session_id": session_id, "message": "你好"},
+        )
     assert r.status_code == 503
+
+
+def test_session_end_merges_facts_and_second_chat_sees_them(
+    client: TestClient, mock_llm: list
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    session_id = client.post("/sessions", json={}).json()["session"]["id"]
+    client.post(
+        "/chat",
+        json={"session_id": session_id, "message": "我住在上海，喜欢喝茶"},
+    )
+    name_before = client.get("/me").json()["assistant"]["name"]
+    voice_before = client.get("/me").json()["assistant"]["voice_id"]
+    mock_llm.clear()
+
+    end = client.post(f"/sessions/{session_id}/end")
+    assert end.status_code == 200
+    body = end.json()
+    assert body["session"]["ended_at"]
+    assert "住在上海" in body["user"]["notes"]
+    assert "喜欢喝茶" in body["user"]["interests"]
+    assert "喜欢看书" in body["assistant"]["self_facts"]
+    assert body["added"]["user_notes"] == ["住在上海"]
+    assert body["assistant"]["name"] == name_before
+    assert body["assistant"]["voice_id"] == voice_before
+    assert any("信息抽取" in c["system"] for c in mock_llm)
+
+    me = client.get("/me").json()
+    assert me["active_session"] is None
+
+    # Idempotent merge: end again is 409; re-extract + merge would dedup.
+    assert client.post(f"/sessions/{session_id}/end").status_code == 409
+
+    # Second session: system prompt / reply reflects memory.
+    mock_llm.clear()
+    s2 = client.post("/sessions", json={}).json()["session"]["id"]
+    r = client.post(
+        "/chat",
+        json={"session_id": s2, "message": "你好"},
+    )
+    assert r.status_code == 200
+    assert "住在上海" in r.json()["reply"] or "喜欢看书" in r.json()["reply"]
+    assert "住在上海" in mock_llm[-1]["system"]
+    assert "喜欢看书" in mock_llm[-1]["system"]
+
+
+def test_merge_dedup_on_repeated_end_extract(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    s1 = client.post("/sessions", json={}).json()["session"]["id"]
+    client.post("/chat", json={"session_id": s1, "message": "我喜欢音乐"})
+
+    async def extract_once(_messages: list) -> llm.ExtractedFacts:
+        return llm.ExtractedFacts(
+            user_notes=["住在上海"],
+            user_interests=["喜欢音乐"],
+            assistant_self_facts=["喜欢看书"],
+            user_display_name=None,
+        )
+
+    monkeypatch.setattr(llm, "extract_session_facts", extract_once)
+    first = client.post(f"/sessions/{s1}/end").json()
+    assert first["added"]["user_notes"] == ["住在上海"]
+
+    # Manually merge same facts again (simulates second extract with duplicates).
+    user = db.get_user()
+    assistant = db.get_assistant()
+    assert assistant is not None
+    notes, added_notes = db.merge_string_list(user.notes, ["住在上海", " 住在上海 "])
+    interests, added_interests = db.merge_string_list(
+        user.interests, ["喜欢音乐"]
+    )
+    facts, added_facts = db.merge_string_list(
+        assistant.self_facts, ["喜欢看书"]
+    )
+    assert added_notes == []
+    assert added_interests == []
+    assert added_facts == []
+    assert notes.count("住在上海") == 1
+    assert interests == ["喜欢音乐"]
+    assert facts == ["喜欢看书"]
+
+
+def test_end_session_without_llm_returns_503(
+    tmp_db, llm_env, mock_llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with TestClient(app) as client:
+        client.post("/onboarding", json={"gender": "female"})
+        session_id = client.post("/sessions", json={}).json()["session"]["id"]
+
+        async def failing_extract(_messages: list) -> llm.ExtractedFacts:
+            raise llm.LlmNotConfiguredError("LLM is not configured")
+
+        monkeypatch.setattr(llm, "extract_session_facts", failing_extract)
+        r = client.post(f"/sessions/{session_id}/end")
+    assert r.status_code == 503
+    assert db.get_session(session_id).ended_at is None  # type: ignore[union-attr]
 
 
 def test_stt_stub(client: TestClient) -> None:

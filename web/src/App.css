@@ -61,6 +61,46 @@ h1 {
   flex: 0 0 auto;
 }
 
+.chat-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.chat-header-row .tagline {
+  margin-bottom: 0.5rem;
+}
+
+.end-session {
+  font: inherit;
+  flex: 0 0 auto;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+  border: 1px solid #8a9399;
+  background: transparent;
+  color: #1f2a32;
+}
+
+.end-session:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.end-session:not(:disabled):hover {
+  border-color: #1f2a32;
+  background: #eef1ee;
+}
+
+.summary {
+  margin: 0 0 1.25rem;
+  line-height: 1.5;
+  color: #1f2a32;
+  padding: 0.75rem 0;
+  border-top: 1px solid #d5d9d3;
+  border-bottom: 1px solid #d5d9d3;
+}
+
 .transcript {
   flex: 1 1 auto;
   overflow-y: auto;

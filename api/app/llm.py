@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from typing import Any
 
 import httpx
@@ -12,6 +14,29 @@ from .db import Assistant, User
 
 class LlmNotConfiguredError(RuntimeError):
     """Raised when LLM env is missing or incomplete."""
+
+
+class ExtractedFacts(dict):
+    """Typed view of extract JSON; also usable as a plain dict."""
+
+    @property
+    def user_notes(self) -> list[str]:
+        return list(self.get("user_notes") or [])
+
+    @property
+    def user_interests(self) -> list[str]:
+        return list(self.get("user_interests") or [])
+
+    @property
+    def assistant_self_facts(self) -> list[str]:
+        return list(self.get("assistant_self_facts") or [])
+
+    @property
+    def user_display_name(self) -> str | None:
+        value = self.get("user_display_name")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
 
 
 def _settings() -> tuple[str, str, str]:
@@ -35,16 +60,18 @@ def build_system_prompt(assistant: Assistant, user: User) -> str:
     notes = "、".join(user.notes) if user.notes else "（暂无）"
     interests = "、".join(user.interests) if user.interests else "（暂无）"
     gender_zh = "女" if assistant.gender == "female" else "男"
+    learner = user.display_name or "学习者"
 
     return f"""你是中文学习助手，名字叫{assistant.name}，性别：{gender_zh}。
 关于你自己的事实：{facts}
-学习者水平：约 {user.level.upper()}（HSK1–2）。学习者备注：{notes}。兴趣：{interests}。
+学习者（{learner}）水平：约 {user.level.upper()}（HSK1–2）。学习者备注：{notes}。兴趣：{interests}。
 
 规则：
 - 用简短、简单的中文句子回答（约 HSK1–2），每条回复一两句即可。
 - 主要用中文；必要时可加极少英文帮助理解。
 - 不要使用复杂语法或生僻词。
 - 不要编造与已有「关于你自己的事实」矛盾的内容。
+- 若已知学习者备注或兴趣，可自然地提及，表示你记得。
 - 友好、鼓励学习者多说中文。"""
 
 
@@ -56,16 +83,88 @@ def build_greeting_prompt(assistant: Assistant, user: User) -> str:
     )
 
 
+def build_extract_prompt() -> str:
+    return """你是信息抽取助手。根据中文学习对话，提取稳定、可复用的事实。
+只提取对话中明确出现的信息，不要编造，不要猜测。
+用简短中文短语写出事实（同一语言，保持一致）。
+
+只返回一个 JSON 对象，不要其它文字、不要 markdown：
+{
+  "user_notes": [],
+  "user_interests": [],
+  "user_display_name": null,
+  "assistant_self_facts": []
+}
+
+字段说明：
+- user_notes：关于学习者的稳定信息（城市、职业、家庭、水平等）
+- user_interests：兴趣爱好
+- user_display_name：学习者姓名（仅当明确说出），否则 null
+- assistant_self_facts：助手在对话中关于自己的稳定设定（喜好、习惯等）
+
+若没有新事实，对应数组为空，user_display_name 为 null。"""
+
+
+def _format_transcript(messages: list[dict[str, str]]) -> str:
+    lines: list[str] = []
+    for m in messages:
+        role = m.get("role", "")
+        content = (m.get("content") or "").strip()
+        if not content:
+            continue
+        label = "学习者" if role == "user" else "助手" if role == "assistant" else role
+        lines.append(f"{label}: {content}")
+    return "\n".join(lines) if lines else "（空对话）"
+
+
+def parse_extracted_facts(raw: str) -> ExtractedFacts:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{[\s\S]*\}", text)
+        if not match:
+            raise RuntimeError("LLM extract did not return JSON") from None
+        data = json.loads(match.group(0))
+    if not isinstance(data, dict):
+        raise RuntimeError("LLM extract JSON must be an object")
+
+    def as_str_list(key: str) -> list[str]:
+        value = data.get(key) or []
+        if not isinstance(value, list):
+            return []
+        out: list[str] = []
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+        return out
+
+    display = data.get("user_display_name")
+    if display is not None and not isinstance(display, str):
+        display = None
+
+    return ExtractedFacts(
+        user_notes=as_str_list("user_notes"),
+        user_interests=as_str_list("user_interests"),
+        assistant_self_facts=as_str_list("assistant_self_facts"),
+        user_display_name=display.strip() if isinstance(display, str) and display.strip() else None,
+    )
+
+
 async def chat_completion(
     *,
     system: str,
     messages: list[dict[str, str]],
+    temperature: float = 0.7,
 ) -> str:
     api_key, base_url, model = _settings()
     payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "system", "content": system}, *messages],
-        "temperature": 0.7,
+        "temperature": temperature,
     }
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -84,3 +183,21 @@ async def chat_completion(
     if not isinstance(content, str) or not content.strip():
         raise RuntimeError("Empty LLM reply")
     return content.strip()
+
+
+async def extract_session_facts(
+    messages: list[dict[str, str]],
+) -> ExtractedFacts:
+    """LLM fact distillation for end-of-session. Same LLM module, separate prompt."""
+    transcript = _format_transcript(messages)
+    raw = await chat_completion(
+        system=build_extract_prompt(),
+        messages=[
+            {
+                "role": "user",
+                "content": f"请从以下对话提取事实：\n\n{transcript}",
+            }
+        ],
+        temperature=0.2,
+    )
+    return parse_extracted_facts(raw)
