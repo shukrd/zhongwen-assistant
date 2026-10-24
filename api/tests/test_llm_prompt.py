@@ -18,3 +18,18 @@ def test_build_system_prompt_includes_name_and_level() -> None:
     assert "HSK1" in prompt or "hsk1" in prompt.lower()
     assert "喜欢喝茶" in prompt
     assert "初学者" in prompt
+    assert "HSK1" in prompt
+
+
+def test_build_system_prompt_adapts_to_hsk3() -> None:
+    assistant = Assistant(
+        gender="male",
+        name="小明",
+        voice_id="zh-CN-male-1",
+        self_facts=[],
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    user = User(id="default", level="hsk3", notes=[], interests=[])
+    prompt = build_system_prompt(assistant, user)
+    assert "HSK3" in prompt
+    assert "HSK1–3" in prompt or "HSK1-3" in prompt

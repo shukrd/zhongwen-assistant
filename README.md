@@ -19,30 +19,53 @@ cd zhongwen-assistant
 
 ```
 PWA (web/)  →  HTTPS  →  Thin API (api/)  →  LLM | STT | TTS  (отдельные модули)
+                                              └─ learning (pinyin / HSK highlight)
 ```
 
 Ключи провайдеров только на бэкенде. Скопируйте [`.env.example`](.env.example) в `api/.env` и заполните `LLM_*`, при необходимости `TTS_*` и `STT_*`. Файл `.env` и `api/data/*.db` в git не коммитить.
 
-## Этап 4 (сейчас)
+## Этап 5 (сейчас)
 
-- Выбор пола ассистента → имя + `voice_id` (`zh-CN-female-1` / `zh-CN-male-1`) в SQLite
-- Сессии: `POST /sessions`, `POST /sessions/{id}/end` → LLM-extract → merge фактов
+- Выбор пола ассистента → имя + `voice_id` в SQLite; сессии + память профилей
 - Текстовый чат: `POST /chat` с `session_id`
-- **TTS:** `POST /tts` → бинарное `audio/mpeg`; голос из `assistant.voice_id` (без ключа → 503, чат не ломается)
-- **STT:** `POST /stt` → JSON `{ "text" }` (OpenAI-compatible `/audio/transcriptions`, предпочтительно `language=zh`)
-- UI: кнопка **听** у ответа; кнопка **说** — запись → `/stt` → тот же поток, что Send; автоplay TTS после ответа (best-effort)
+- **Пиньинь:** `ChatResponse.pinyin` — одна строка с тонами (pypinyin на бэкенде); `segments[]` — `{ text, pinyin, highlight }` для подсветки. Ошибка пиньиня → `pinyin`/`segments` = null, чат жив.
+- **Подсветка (эвристика A):** сегменты выше текущего HSK ученика (или вне небольшого встроенного списка) мягко подсвечиваются в bubble. Не словарь и не отдельный экран.
+- **HSK:** `PATCH /me` `{ "level": "hsk1"|"hsk2"|"hsk3" }` → `user.level`; UI шкалы в чате; следующий `/chat` учитывает level в промпте.
+- **TTS / STT:** как на этапе 3–4 (`说` / `听`); без ключей → 503, текстовый чат жив
+- **PWA:** `web/public/manifest.webmanifest` + иконки; installable. **Без офлайна** (нет service worker cache).
 
 Клиентский пайплайн голоса: `mic → /stt → /chat → (/tts)`. Отдельный `POST /turn` не используется.
 
-### Контракт `POST /stt`
+### Контракт `POST /chat` (ответ)
 
-Multipart form field `audio` (файл: webm / mp4 / ogg / wav и т.п.). Успех:
+Вход без изменений: `{ "session_id", "message" }`.
 
 ```json
-{ "text": "你好" }
+{
+  "reply": "你好！今天天气很好。",
+  "pinyin": "nǐ hǎo jīn tiān tiān qì hěn hǎo",
+  "segments": [
+    { "text": "你好", "pinyin": "nǐ hǎo", "highlight": false },
+    { "text": "！", "pinyin": null, "highlight": false }
+  ],
+  "level": "hsk1",
+  "session_id": "…"
+}
 ```
 
-Пустой файл → 400; нет `STT_API_KEY` / `STT_BASE_URL` → 503. Эндпоинт не пишет в сессию и не вызывает `/chat`.
+`pinyin` — плоская строка на весь ответ (удобно под текстом). `segments` — та же реплика по кускам для подсветки; склеивание `text` даёт `reply`.
+
+### Контракт `PATCH /me`
+
+```json
+{ "level": "hsk2" }
+```
+
+Ответ как у `GET /me`. Допустимо: `hsk1`, `hsk2`, `hsk3`.
+
+### Контракт `POST /stt`
+
+Multipart form field `audio`. Успех: `{ "text": "你好" }`. Пустой файл → 400; нет `STT_*` → 503.
 
 ### Контракт `POST /tts`
 
@@ -50,11 +73,11 @@ Multipart form field `audio` (файл: webm / mp4 / ogg / wav и т.п.). Ус�
 { "text": "你好", "voice_id": "zh-CN-female-1" }
 ```
 
-`voice_id` опционален: если не передан — берётся из профиля ассистента. Успех: тело ответа — сырые байты аудио (`Content-Type: audio/mpeg`), заголовки `X-Voice-Id`, `X-Provider-Voice`. Пустой `text` → 400; нет `TTS_*` → 503.
+Успех: сырые байты `audio/mpeg`. Пустой `text` → 400; нет `TTS_*` → 503.
 
 ## Запуск
 
-Нужны `LLM_*`. Для озвучки — `TTS_API_KEY`, `TTS_BASE_URL` (например `https://api.openai.com/v1`), опционально `TTS_MODEL=tts-1`. Для голосового ввода — `STT_API_KEY`, `STT_BASE_URL`, опционально `STT_MODEL=whisper-1`.
+Нужны `LLM_*`. Для озвучки — `TTS_*`. Для голосового ввода — `STT_*`.
 
 ```bash
 make setup   # один раз: venv, deps, api/.env (из .env.example), npm install

@@ -55,21 +55,32 @@ def ensure_configured() -> None:
     _settings()
 
 
+def _level_guidance(level: str) -> str:
+    key = (level or "hsk1").strip().lower()
+    if key == "hsk3":
+        return "用清晰、自然的中文（约 HSK1–3），仍保持简短，每条一两句。"
+    if key == "hsk2":
+        return "用简单中文（约 HSK1–2），可稍长一点，每条一两句。"
+    return "只用最简单的词和短句（约 HSK1），每条回复一两句即可。"
+
+
 def build_system_prompt(assistant: Assistant, user: User) -> str:
     facts = "、".join(assistant.self_facts) if assistant.self_facts else "（暂无）"
     notes = "、".join(user.notes) if user.notes else "（暂无）"
     interests = "、".join(user.interests) if user.interests else "（暂无）"
     gender_zh = "女" if assistant.gender == "female" else "男"
     learner = user.display_name or "学习者"
+    level_label = (user.level or "hsk1").upper()
+    level_rule = _level_guidance(user.level)
 
     return f"""你是中文学习助手，名字叫{assistant.name}，性别：{gender_zh}。
 关于你自己的事实：{facts}
-学习者（{learner}）水平：约 {user.level.upper()}（HSK1–2）。学习者备注：{notes}。兴趣：{interests}。
+学习者（{learner}）水平：约 {level_label}。学习者备注：{notes}。兴趣：{interests}。
 
 规则：
-- 用简短、简单的中文句子回答（约 HSK1–2），每条回复一两句即可。
+- {level_rule}
 - 主要用中文；必要时可加极少英文帮助理解。
-- 不要使用复杂语法或生僻词。
+- 不要使用复杂语法或生僻词（超出学习者水平）。
 - 不要编造与已有「关于你自己的事实」矛盾的内容。
 - 若已知学习者备注或兴趣，可自然地提及，表示你记得。
 - 友好、鼓励学习者多说中文。"""

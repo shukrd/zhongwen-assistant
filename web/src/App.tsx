@@ -5,6 +5,9 @@ import './App.css'
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000'
 
 type Gender = 'female' | 'male'
+type HskLevel = 'hsk1' | 'hsk2' | 'hsk3'
+
+const HSK_OPTIONS: HskLevel[] = ['hsk1', 'hsk2', 'hsk3']
 
 type Assistant = {
   gender: Gender
@@ -44,9 +47,17 @@ type MeResponse = {
   active_session: Session | null
 }
 
+type ChatSegment = {
+  text: string
+  pinyin: string | null
+  highlight: boolean
+}
+
 type ChatMessage = {
   role: 'user' | 'assistant'
   content: string
+  pinyin?: string | null
+  segments?: ChatSegment[] | null
 }
 
 type AddedFacts = {
@@ -106,6 +117,35 @@ function summarizeAdded(added: AddedFacts): string {
     parts.push(`关于助手：${added.assistant_self_facts.join('、')}`)
   }
   return parts.length ? parts.join(' · ') : '这次没有新的长期记忆。'
+}
+
+function levelLabel(level: string | undefined): string {
+  return (level || 'hsk1').toUpperCase()
+}
+
+function AssistantBubbleText({
+  content,
+  segments,
+}: {
+  content: string
+  segments?: ChatSegment[] | null
+}) {
+  if (segments?.length) {
+    return (
+      <div className="bubble-text">
+        {segments.map((seg, i) =>
+          seg.highlight ? (
+            <mark key={i} className="word-new" title={seg.pinyin ?? undefined}>
+              {seg.text}
+            </mark>
+          ) : (
+            <span key={i}>{seg.text}</span>
+          ),
+        )}
+      </div>
+    )
+  }
+  return <div className="bubble-text">{content}</div>
 }
 
 function App() {
@@ -301,6 +341,28 @@ function App() {
     }
   }
 
+  async function setLevel(next: HskLevel) {
+    if (!user || user.level === next) return
+    markUserGesture()
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch(`${API_BASE}/me`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ level: next }),
+      })
+      if (!res.ok) throw new Error(await readError(res))
+      const data = (await res.json()) as MeResponse
+      setUser(data.user)
+      if (data.assistant) setAssistant(data.assistant)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update level')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function sendChatMessage(text: string) {
     if (!text || !assistant || !user || !sessionId) return
 
@@ -320,12 +382,27 @@ function App() {
         body: JSON.stringify({
           session_id: sessionId,
           message: text,
-          level: user.level,
         }),
       })
       if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as { reply: string }
-      const withReply = [...nextHistory, { role: 'assistant' as const, content: data.reply }]
+      const data = (await res.json()) as {
+        reply: string
+        pinyin?: string | null
+        segments?: ChatSegment[] | null
+        level?: string
+      }
+      if (data.level && user.level !== data.level) {
+        setUser({ ...user, level: data.level })
+      }
+      const withReply = [
+        ...nextHistory,
+        {
+          role: 'assistant' as const,
+          content: data.reply,
+          pinyin: data.pinyin ?? null,
+          segments: data.segments ?? null,
+        },
+      ]
       setMessages(withReply)
       // Autoplay only after a user gesture (Send / mic stop counts). Failures stay in ttsError.
       void playAssistantText(data.reply, withReply.length - 1, { auto: true })
@@ -485,11 +562,32 @@ function App() {
 
   const micBusy = micState === 'recording' || micState === 'uploading'
   const composerLocked = busy || micBusy
+  const currentLevel = (user?.level || 'hsk1').toLowerCase() as HskLevel
 
   function micLabel(): string {
     if (micState === 'recording') return '停止'
     if (micState === 'uploading') return '…'
     return '说'
+  }
+
+  function LevelPicker({ disabled }: { disabled?: boolean }) {
+    return (
+      <div className="level-picker" role="group" aria-label="HSK level">
+        <span className="level-label">水平</span>
+        {HSK_OPTIONS.map((lvl) => (
+          <button
+            key={lvl}
+            type="button"
+            className={`level-btn${currentLevel === lvl ? ' active' : ''}`}
+            aria-pressed={currentLevel === lvl}
+            disabled={disabled || busy}
+            onClick={() => void setLevel(lvl)}
+          >
+            {lvl.toUpperCase()}
+          </button>
+        ))}
+      </div>
+    )
   }
 
   if (loadingMe) {
@@ -524,8 +622,9 @@ function App() {
       <main className="app">
         <h1>{assistant.name}</h1>
         <p className="tagline">
-          {assistant.gender === 'female' ? '女' : '男'} · {user?.level.toUpperCase() ?? 'HSK1'}
+          {assistant.gender === 'female' ? '女' : '男'} · {levelLabel(user?.level)}
         </p>
+        <LevelPicker />
         {sessionSummary && (
           <p className="summary" role="status">
             已保存：{sessionSummary}
@@ -546,8 +645,7 @@ function App() {
           <div>
             <h1>{assistant.name}</h1>
             <p className="tagline">
-              {assistant.gender === 'female' ? '女' : '男'} ·{' '}
-              {user?.level.toUpperCase() ?? 'HSK1'}
+              {assistant.gender === 'female' ? '女' : '男'} · {levelLabel(user?.level)}
             </p>
           </div>
           <button
@@ -559,6 +657,7 @@ function App() {
             结束会话
           </button>
         </div>
+        <LevelPicker disabled={micBusy} />
       </header>
 
       <div className="transcript" aria-live="polite">
@@ -567,7 +666,14 @@ function App() {
         )}
         {messages.map((m, i) => (
           <div key={`${m.role}-${i}`} className={`bubble ${m.role}`}>
-            <div className="bubble-text">{m.content}</div>
+            {m.role === 'assistant' ? (
+              <AssistantBubbleText content={m.content} segments={m.segments} />
+            ) : (
+              <div className="bubble-text">{m.content}</div>
+            )}
+            {m.role === 'assistant' && m.pinyin && (
+              <div className="bubble-pinyin">{m.pinyin}</div>
+            )}
             {m.role === 'assistant' && (
               <button
                 type="button"

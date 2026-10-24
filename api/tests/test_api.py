@@ -120,12 +120,42 @@ def test_chat_returns_llm_reply(client: TestClient, mock_llm: list) -> None:
     assert data["reply"]
     assert data["level"] == "hsk1"
     assert data["session_id"] == session["id"]
+    # Deterministic pinyin (pypinyin) on typical Chinese mock reply.
+    assert data["pinyin"]
+    assert "nǐ" in data["pinyin"] or "ni" in data["pinyin"].casefold()
+    assert data["segments"]
+    assert "".join(s["text"] for s in data["segments"]) == data["reply"]
     assert mock_llm
     assert mock_llm[-1]["messages"][-1] == {"role": "user", "content": "你好"}
 
     me = client.get("/me").json()
     roles = [m["role"] for m in me["active_session"]["messages"]]
     assert roles == ["user", "assistant"]
+
+
+def test_patch_me_updates_level(client: TestClient, mock_llm: list) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    assert client.get("/me").json()["user"]["level"] == "hsk1"
+
+    patched = client.patch("/me", json={"level": "hsk2"})
+    assert patched.status_code == 200
+    assert patched.json()["user"]["level"] == "hsk2"
+    assert client.get("/me").json()["user"]["level"] == "hsk2"
+
+    session = client.post("/sessions", json={}).json()["session"]
+    mock_llm.clear()
+    r = client.post(
+        "/chat",
+        json={"session_id": session["id"], "message": "你好"},
+    )
+    assert r.status_code == 200
+    assert r.json()["level"] == "hsk2"
+    assert "HSK2" in mock_llm[-1]["system"]
+
+
+def test_patch_me_rejects_invalid_level(client: TestClient) -> None:
+    r = client.patch("/me", json={"level": "hsk9"})
+    assert r.status_code == 422
 
 
 def test_chat_without_llm_config_returns_503(

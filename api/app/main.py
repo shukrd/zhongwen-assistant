@@ -1,4 +1,4 @@
-"""Thin BFF for zhongwen-assistant. Stage 4: sessions, memory, TTS, STT."""
+"""Thin BFF for zhongwen-assistant. Stage 5: learning polish + voice + memory."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from . import db
+from . import learning
 from . import llm
 from . import stt
 from . import tts
@@ -29,7 +30,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="zhongwen-assistant", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="zhongwen-assistant", version="0.5.0", lifespan=lifespan)
 
 _cors = os.getenv("CORS_ORIGINS", "http://localhost:5173")
 app.add_middleware(
@@ -59,6 +60,12 @@ class MeResponse(BaseModel):
     active_session: dict[str, Any] | None = None
 
 
+class UpdateMeRequest(BaseModel):
+    level: Literal["hsk1", "hsk2", "hsk3"] = Field(
+        description="Learner HSK band stored on user.level"
+    )
+
+
 class CreateSessionRequest(BaseModel):
     seed_messages: list[dict[str, str]] = Field(
         default_factory=list,
@@ -83,9 +90,16 @@ class ChatRequest(BaseModel):
     )
 
 
+class ChatSegment(BaseModel):
+    text: str
+    pinyin: str | None = None
+    highlight: bool = False
+
+
 class ChatResponse(BaseModel):
     reply: str
     pinyin: str | None = None
+    segments: list[ChatSegment] | None = None
     level: str
     session_id: str
 
@@ -142,13 +156,7 @@ def _active_session_payload() -> dict[str, Any] | None:
     return db.session_to_dict(session, include_messages=True)
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
-
-
-@app.get("/me", response_model=MeResponse)
-def me() -> MeResponse:
+def _me_response() -> MeResponse:
     assistant = db.get_assistant()
     user = db.get_user()
     return MeResponse(
@@ -157,6 +165,24 @@ def me() -> MeResponse:
         needs_onboarding=assistant is None,
         active_session=_active_session_payload(),
     )
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/me", response_model=MeResponse)
+def me() -> MeResponse:
+    return _me_response()
+
+
+@app.patch("/me", response_model=MeResponse)
+def update_me(body: UpdateMeRequest) -> MeResponse:
+    """Update learner profile fields (currently: HSK level). Single local user."""
+    level = learning.normalize_level(body.level)
+    db.update_user_level(level)
+    return _me_response()
 
 
 @app.post("/onboarding", response_model=OnboardingResponse)
@@ -295,7 +321,9 @@ async def chat(body: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=409, detail="Session already ended")
 
     user = db.get_user()
-    level = body.level or user.level
+    # Learning UX + prompt use persisted profile level (PATCH /me).
+    # body.level is accepted for backward compat but does not change the profile.
+    level = learning.normalize_level(user.level)
     message = body.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="message is empty")
@@ -322,7 +350,19 @@ async def chat(body: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     db.add_message(session.id, "assistant", reply)
-    return ChatResponse(reply=reply, pinyin=None, level=level, session_id=session.id)
+
+    pinyin, raw_segments = learning.safe_annotate(reply, level)
+    segments: list[ChatSegment] | None = None
+    if raw_segments is not None:
+        segments = [ChatSegment.model_validate(s) for s in raw_segments]
+
+    return ChatResponse(
+        reply=reply,
+        pinyin=pinyin,
+        segments=segments,
+        level=level,
+        session_id=session.id,
+    )
 
 
 @app.post("/stt", response_model=SttResponse)

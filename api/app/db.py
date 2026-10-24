@@ -239,6 +239,18 @@ def update_user_profile(
     return get_user(user_id)
 
 
+def update_user_level(level: str, *, user_id: str = "default") -> User:
+    """Persist learner HSK band (e.g. hsk1 / hsk2 / hsk3)."""
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE users SET level = ? WHERE id = ?",
+            (level, user_id),
+        )
+        conn.commit()
+    return get_user(user_id)
+
+
 def update_assistant_self_facts(self_facts: list[str]) -> Assistant:
     """Update only self_facts; never touch name / gender / voice_id."""
     init_db()
