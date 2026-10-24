@@ -1,4 +1,4 @@
-"""Shared fixtures: temp SQLite + mocked LLM/TTS (no network)."""
+"""Shared fixtures: temp SQLite + mocked LLM/TTS/STT (no network)."""
 
 from __future__ import annotations
 
@@ -32,6 +32,13 @@ def tts_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TTS_API_KEY", "tts-test-key")
     monkeypatch.setenv("TTS_BASE_URL", "https://tts.test/v1")
     monkeypatch.setenv("TTS_MODEL", "tts-1")
+
+
+@pytest.fixture
+def stt_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STT_API_KEY", "stt-test-key")
+    monkeypatch.setenv("STT_BASE_URL", "https://stt.test/v1")
+    monkeypatch.setenv("STT_MODEL", "whisper-1")
 
 
 @pytest.fixture
@@ -101,6 +108,63 @@ def mock_tts_http(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             voice = str(payload.get("voice") or "unknown")
             # Distinct bytes per voice so female ≠ male can be asserted.
             return FakeResponse(f"FAKE-MP3:{voice}".encode(), voice)
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    return calls
+
+
+@pytest.fixture
+def mock_stt_http(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Mock httpx inside stt.transcribe; records multipart posts, returns JSON text."""
+    calls: list[dict[str, Any]] = []
+
+    class FakeResponse:
+        def __init__(self, text: str) -> None:
+            self._payload = {"text": text}
+            self.headers = {"content-type": "application/json"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, str]:
+            return self._payload
+
+    class FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(
+            self,
+            url: str,
+            headers: dict | None = None,
+            data: dict | None = None,
+            files: dict | None = None,
+            json: dict | None = None,
+        ) -> FakeResponse:
+            file_meta: dict[str, Any] = {}
+            if files and "file" in files:
+                name, content, mime = files["file"]
+                file_meta = {
+                    "filename": name,
+                    "nbytes": len(content) if content is not None else 0,
+                    "content_type": mime,
+                }
+            calls.append(
+                {
+                    "url": url,
+                    "headers": headers or {},
+                    "data": data or {},
+                    "files": file_meta,
+                    "json": json,
+                }
+            )
+            return FakeResponse("你好，我在学习中文。")
 
     monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
     return calls

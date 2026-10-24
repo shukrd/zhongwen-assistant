@@ -50,7 +50,7 @@ mic/text → BFF
 ```
 
 - **LLM:** OpenAI-compatible Chat Completions. Свой клиент, свой env. Используется для диалога и для дистилляции фактов в конце сессии.
-- **STT / TTS:** отдельные модули и env. TTS — этап 3; STT — этап 4. По умолчанию OpenAI-compatible audio API, но другой код/конфиг, чтобы вендора можно было сменить независимо от LLM.
+- **STT / TTS:** отдельные модули и env. По умолчанию OpenAI-compatible audio API, но другой код/конфиг, чтобы вендора можно было сменить независимо от LLM.
 
 Системный промпт диалога собирает: имя/пол/`self_facts` ассистента, краткие заметки о пользователе, правило коротких простых фраз; не противоречить уже известным фактам о себе.
 
@@ -123,4 +123,4 @@ mic → /stt → text → /chat → LLM → reply → /tts → audio
 
 ## Текущее состояние репозитория
 
-**Этап 3 сделан:** реальный TTS-модуль (`TTS_*`, OpenAI-compatible `/audio/speech`), `POST /tts` отдаёт `audio/mpeg` по `assistant.voice_id` (female ≠ male). UI: кнопка «听» + автоplay после Send при наличии user gesture. Сессии и память этапа 2 без изменений. `/stt` — заглушка. Следующее — **этап 4** (STT).
+**Этап 4 сделан:** реальный STT-модуль (`STT_*`, OpenAI-compatible `/audio/transcriptions`, `language=zh`), `POST /stt` принимает multipart audio → JSON `{ "text" }`. UI: кнопка «说» (MediaRecorder) → `/stt` → тот же `/chat`, что и клавиатура; TTS по-прежнему best-effort. Без `STT_*` → `/stt` 503, текстовый чат жив. `POST /turn` не добавляли — цепочка на клиенте. Следующее — **этап 5** (пиньинь / подсветка / HSK / PWA).

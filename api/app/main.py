@@ -1,4 +1,4 @@
-"""Thin BFF for zhongwen-assistant. Stage 3: sessions, memory, TTS."""
+"""Thin BFF for zhongwen-assistant. Stage 4: sessions, memory, TTS, STT."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import db
 from . import llm
+from . import stt
 from . import tts
 from .onboarding import pick_name, pick_voice_id
 
@@ -28,7 +29,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="zhongwen-assistant", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="zhongwen-assistant", version="0.4.0", lifespan=lifespan)
 
 _cors = os.getenv("CORS_ORIGINS", "http://localhost:5173")
 app.add_middleware(
@@ -98,7 +99,6 @@ class EndSessionResponse(BaseModel):
 
 class SttResponse(BaseModel):
     text: str
-    stub: Literal[True] = True
 
 
 class TtsRequest(BaseModel):
@@ -119,6 +119,10 @@ def _llm_http_error(exc: Exception) -> HTTPException:
 
 def _tts_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"TTS request failed: {exc}")
+
+
+def _stt_http_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=502, detail=f"STT request failed: {exc}")
 
 
 def _require_assistant() -> db.Assistant:
@@ -322,10 +326,33 @@ async def chat(body: ChatRequest) -> ChatResponse:
 
 
 @app.post("/stt", response_model=SttResponse)
-async def stt(audio: UploadFile = File(...)) -> SttResponse:
-    _ = await audio.read()
-    name = audio.filename or "audio"
-    return SttResponse(text=f"[stub stt] received {name}")
+async def speech_to_text(audio: UploadFile = File(...)) -> SttResponse:
+    """Transcribe uploaded audio. Client sends resulting text to /chat (thin BFF).
+
+    Success: JSON { "text": "..." }. Empty/broken file → 400; missing STT_* → 503.
+    Does not write to the session or call /chat.
+    """
+    data = await audio.read()
+    content_type = audio.content_type
+    filename = audio.filename
+
+    try:
+        text = await stt.transcribe(
+            audio=data,
+            filename=filename,
+            content_type=content_type,
+            language="zh",
+        )
+    except stt.SttNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except stt.SttBadAudioError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise _stt_http_error(exc) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return SttResponse(text=text)
 
 
 @app.post(

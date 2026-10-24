@@ -55,6 +55,32 @@ type AddedFacts = {
   assistant_self_facts: string[]
 }
 
+type MicState = 'idle' | 'recording' | 'uploading' | 'error'
+
+const MIC_MIME_CANDIDATES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+]
+
+function pickRecorderMime(): string {
+  if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) {
+    return ''
+  }
+  return MIC_MIME_CANDIDATES.find((t) => MediaRecorder.isTypeSupported(t)) ?? ''
+}
+
+function extensionForMime(mime: string): string {
+  const base = mime.split(';', 1)[0].trim().toLowerCase()
+  if (base.includes('mp4') || base.includes('m4a')) return 'mp4'
+  if (base.includes('ogg')) return 'ogg'
+  if (base.includes('mpeg') || base.includes('mp3')) return 'mp3'
+  if (base.includes('wav')) return 'wav'
+  return 'webm'
+}
+
 async function readError(res: Response): Promise<string> {
   try {
     const data = (await res.json()) as { detail?: string }
@@ -91,14 +117,19 @@ function App() {
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [ttsError, setTtsError] = useState<string | null>(null)
+  const [sttError, setSttError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [micState, setMicState] = useState<MicState>('idle')
   const [playingIndex, setPlayingIndex] = useState<number | null>(null)
   const [sessionSummary, setSessionSummary] = useState<string | null>(null)
   const [awaitingNewSession, setAwaitingNewSession] = useState(false)
-  // iOS/Safari: Audio.play() needs a prior user gesture in the session.
+  // iOS/Safari: Audio.play() / getUserMedia need a prior user gesture.
   const userGestureRef = useRef(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const objectUrlRef = useRef<string | null>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const recordChunksRef = useRef<BlobPart[]>([])
 
   function markUserGesture() {
     userGestureRef.current = true
@@ -114,6 +145,31 @@ function App() {
       objectUrlRef.current = null
     }
     setPlayingIndex(null)
+  }
+
+  function releaseMic() {
+    const recorder = mediaRecorderRef.current
+    if (recorder) {
+      // Drop handlers so a forced stop during cleanup does not POST /stt.
+      recorder.ondataavailable = null
+      recorder.onerror = null
+      recorder.onstop = null
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop()
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    mediaRecorderRef.current = null
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop()
+      }
+      mediaStreamRef.current = null
+    }
+    recordChunksRef.current = []
   }
 
   async function playAssistantText(text: string, index: number, opts?: { auto?: boolean }) {
@@ -197,6 +253,7 @@ function App() {
     })()
     return () => {
       cancelled = true
+      releaseMic()
       stopAudio()
     }
   }, [])
@@ -244,13 +301,157 @@ function App() {
     }
   }
 
+  async function sendChatMessage(text: string) {
+    if (!text || !assistant || !user || !sessionId) return
+
+    const prevMessages = messages
+    const nextHistory = [...messages, { role: 'user' as const, content: text }]
+    setMessages(nextHistory)
+    setDraft('')
+    setBusy(true)
+    setError(null)
+    setTtsError(null)
+    setSttError(null)
+
+    try {
+      const res = await fetch(`${API_BASE}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId,
+          message: text,
+          level: user.level,
+        }),
+      })
+      if (!res.ok) throw new Error(await readError(res))
+      const data = (await res.json()) as { reply: string }
+      const withReply = [...nextHistory, { role: 'assistant' as const, content: data.reply }]
+      setMessages(withReply)
+      // Autoplay only after a user gesture (Send / mic stop counts). Failures stay in ttsError.
+      void playAssistantText(data.reply, withReply.length - 1, { auto: true })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Chat failed')
+      setMessages(prevMessages)
+      setDraft(text)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function uploadAndSendRecording(blob: Blob, mimeType: string) {
+    setMicState('uploading')
+    setSttError(null)
+    setError(null)
+    try {
+      const ext = extensionForMime(mimeType || blob.type)
+      const form = new FormData()
+      form.append('audio', blob, `recording.${ext}`)
+      const res = await fetch(`${API_BASE}/stt`, {
+        method: 'POST',
+        body: form,
+      })
+      if (!res.ok) throw new Error(await readError(res))
+      const data = (await res.json()) as { text: string }
+      const text = (data.text || '').trim()
+      if (!text) throw new Error('空的识别结果')
+      setDraft(text)
+      setMicState('idle')
+      await sendChatMessage(text)
+    } catch (err) {
+      setMicState('error')
+      setSttError(err instanceof Error ? err.message : 'STT failed')
+    }
+  }
+
+  async function startRecording() {
+    if (micState === 'recording' || micState === 'uploading' || busy) return
+    if (typeof MediaRecorder === 'undefined') {
+      setMicState('error')
+      setSttError('此浏览器不支持录音')
+      return
+    }
+    markUserGesture()
+    setSttError(null)
+    setError(null)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      const mimeType = pickRecorderMime()
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream)
+      mediaRecorderRef.current = recorder
+      recordChunksRef.current = []
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data)
+      }
+      recorder.onerror = () => {
+        releaseMic()
+        setMicState('error')
+        setSttError('录音失败')
+      }
+      recorder.onstop = () => {
+        const usedMime = recorder.mimeType || mimeType || 'audio/webm'
+        const chunks = recordChunksRef.current
+        recordChunksRef.current = []
+        if (mediaStreamRef.current) {
+          for (const track of mediaStreamRef.current.getTracks()) {
+            track.stop()
+          }
+          mediaStreamRef.current = null
+        }
+        mediaRecorderRef.current = null
+        const blob = new Blob(chunks, { type: usedMime })
+        if (!blob.size) {
+          setMicState('error')
+          setSttError('录音为空')
+          return
+        }
+        void uploadAndSendRecording(blob, usedMime)
+      }
+      recorder.start()
+      setMicState('recording')
+    } catch (err) {
+      releaseMic()
+      setMicState('error')
+      const msg = err instanceof Error ? err.message : '无法使用麦克风'
+      setSttError(msg.includes('NotAllowed') || msg.includes('Permission')
+        ? '需要麦克风权限'
+        : msg)
+    }
+  }
+
+  function stopRecording() {
+    const recorder = mediaRecorderRef.current
+    if (!recorder || recorder.state === 'inactive') return
+    try {
+      recorder.stop()
+    } catch {
+      releaseMic()
+      setMicState('error')
+      setSttError('停止录音失败')
+    }
+  }
+
+  function toggleRecording() {
+    if (micState === 'recording') {
+      stopRecording()
+      return
+    }
+    if (micState === 'uploading') return
+    void startRecording()
+  }
+
   async function endSession() {
     if (!sessionId) return
     markUserGesture()
+    releaseMic()
+    setMicState('idle')
     stopAudio()
     setBusy(true)
     setError(null)
     setTtsError(null)
+    setSttError(null)
     try {
       const res = await fetch(`${API_BASE}/sessions/${sessionId}/end`, {
         method: 'POST',
@@ -277,39 +478,18 @@ function App() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
     const text = draft.trim()
-    if (!text || !assistant || !user || !sessionId) return
-
+    if (!text || busy || micState === 'recording' || micState === 'uploading') return
     markUserGesture()
-    const nextHistory = [...messages, { role: 'user' as const, content: text }]
-    setMessages(nextHistory)
-    setDraft('')
-    setBusy(true)
-    setError(null)
-    setTtsError(null)
+    await sendChatMessage(text)
+  }
 
-    try {
-      const res = await fetch(`${API_BASE}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: sessionId,
-          message: text,
-          level: user.level,
-        }),
-      })
-      if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as { reply: string }
-      const withReply = [...nextHistory, { role: 'assistant' as const, content: data.reply }]
-      setMessages(withReply)
-      // Autoplay only after a user gesture (Send counts). Failures stay in ttsError.
-      void playAssistantText(data.reply, withReply.length - 1, { auto: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat failed')
-      setMessages(messages)
-      setDraft(text)
-    } finally {
-      setBusy(false)
-    }
+  const micBusy = micState === 'recording' || micState === 'uploading'
+  const composerLocked = busy || micBusy
+
+  function micLabel(): string {
+    if (micState === 'recording') return '停止'
+    if (micState === 'uploading') return '…'
+    return '说'
   }
 
   if (loadingMe) {
@@ -409,14 +589,28 @@ function App() {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="输入中文…"
-          disabled={busy}
-          required
+          disabled={composerLocked}
         />
-        <button type="submit" disabled={busy || !draft.trim()}>
+        <button
+          type="button"
+          className={`mic${micState === 'recording' ? ' recording' : ''}`}
+          disabled={busy || micState === 'uploading'}
+          aria-label={micState === 'recording' ? '停止录音' : '语音输入'}
+          aria-pressed={micState === 'recording'}
+          onClick={toggleRecording}
+        >
+          {micLabel()}
+        </button>
+        <button type="submit" disabled={composerLocked || !draft.trim()}>
           {busy ? '…' : 'Send'}
         </button>
       </form>
 
+      {sttError && (
+        <p className="error stt-error" role="status">
+          说：{sttError}
+        </p>
+      )}
       {ttsError && (
         <p className="error tts-error" role="status">
           听：{ttsError}

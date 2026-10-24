@@ -244,13 +244,47 @@ def test_end_session_without_llm_returns_503(
     assert db.get_session(session_id).ended_at is None  # type: ignore[union-attr]
 
 
-def test_stt_stub(client: TestClient) -> None:
+def test_stt_returns_text(
+    client: TestClient, stt_env, mock_stt_http: list
+) -> None:
     r = client.post(
         "/stt",
-        files={"audio": ("clip.webm", b"fake", "audio/webm")},
+        files={"audio": ("clip.webm", b"fake-audio-bytes", "audio/webm")},
     )
     assert r.status_code == 200
-    assert r.json()["stub"] is True
+    data = r.json()
+    assert data["text"] == "你好，我在学习中文。"
+    assert "stub" not in data
+    assert mock_stt_http
+    assert mock_stt_http[-1]["url"].endswith("/audio/transcriptions")
+    assert mock_stt_http[-1]["data"].get("language") == "zh"
+    assert mock_stt_http[-1]["data"].get("model") == "whisper-1"
+    assert mock_stt_http[-1]["files"]["filename"] == "clip.webm"
+    assert mock_stt_http[-1]["files"]["nbytes"] == len(b"fake-audio-bytes")
+
+
+def test_stt_empty_upload_returns_400(
+    client: TestClient, stt_env, mock_stt_http: list
+) -> None:
+    r = client.post(
+        "/stt",
+        files={"audio": ("empty.webm", b"", "audio/webm")},
+    )
+    assert r.status_code == 400
+    assert mock_stt_http == []
+
+
+def test_stt_without_config_returns_503(
+    tmp_db, llm_env, mock_llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("STT_API_KEY", "STT_BASE_URL", "STT_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    with TestClient(app) as client:
+        r = client.post(
+            "/stt",
+            files={"audio": ("clip.webm", b"fake", "audio/webm")},
+        )
+    assert r.status_code == 503
 
 
 def test_tts_returns_audio(

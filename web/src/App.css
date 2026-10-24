@@ -158,7 +158,8 @@ h1 {
   background: #dfe4dc;
 }
 
-.tts-error {
+.tts-error,
+.stt-error {
   font-size: 0.9rem;
 }
 
@@ -176,6 +177,25 @@ h1 {
   padding: 0.65rem 0.75rem;
   border: 1px solid #c5cbc4;
   background: #fff;
+}
+
+.composer button.mic {
+  background: transparent;
+  color: #1f2a32;
+  border-color: #8a9399;
+  min-width: 3.25rem;
+}
+
+.composer button.mic:not(:disabled):hover {
+  background: #eef1ee;
+  border-color: #1f2a32;
+}
+
+.composer button.mic.recording,
+.composer button.mic[aria-pressed='true'] {
+  background: #1f2a32;
+  color: #f7f4ef;
+  border-color: #1f2a32;
 }
 
 .error {
