@@ -4,6 +4,10 @@ api/.env
 web/.env
 web/.env.local
 
+# Local SQLite
+api/data/
+*.db
+
 # Python
 api/.venv/
 api/venv/
