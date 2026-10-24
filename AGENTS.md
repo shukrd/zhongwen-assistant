@@ -1,15 +1,19 @@
 # zhongwen-assistant — agent brief
 
-Chinese learning assistant (web/PWA). Online only; cloud STT → LLM → TTS via a thin BFF.
+Chinese learning assistant (web/PWA). Online only. Product plan: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Layout
 
 - `web/` — Vite + React + TypeScript (client)
 - `api/` — FastAPI BFF (secrets, provider calls)
+- `docs/ROADMAP.md` — phased product plan
 
 ## Rules
 
 - API keys only in `api/.env` (from `.env.example`). Never put provider SDKs or secrets in `web/`.
-- Adapt learner level via prompt / request field; no DB in MVP.
-- Keep the API a thin proxy: `/chat`, `/stt`, `/tts` (+ `/health`).
-- No offline mode, no app-store packaging in MVP.
+- **LLM is a separate module** (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`). Do not call STT/TTS from the LLM client.
+- **STT and TTS** are separate modules (`STT_*`, `TTS_*`), implemented in later roadmap stages.
+- Profiles / session memory: SQLite (`api/data/app.db`), single local user, no auth in early stages.
+- Adapt learner level via prompt + stored profile fields.
+- Keep the BFF thin: onboarding, chat, sessions, `/stt`, `/tts`, `/health` as they appear in the roadmap.
+- No offline mode, no app-store packaging in early stages.

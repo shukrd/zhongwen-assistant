@@ -2,6 +2,8 @@
 
 Веб-ассистент для изучения китайского: речь и текст через облачные STT / LLM / TTS, уровень ученика подстраивается в промпте. Офлайн и магазины приложений не входят в MVP.
 
+Поэтапный план продукта: [docs/ROADMAP.md](docs/ROADMAP.md) (LLM отдельно от STT/TTS, память профилей в SQLite).
+
 ## Репозиторий
 
 Локальный bare remote (как `anlatary`):
@@ -16,7 +18,7 @@ cd zhongwen-assistant
 ## Схема
 
 ```
-PWA (web/)  →  HTTPS  →  Thin API (api/)  →  Cloud STT / LLM / TTS
+PWA (web/)  →  HTTPS  →  Thin API (api/)  →  LLM | STT | TTS  (отдельные модули)
 ```
 
 Ключи провайдеров только на бэкенде. Скопируйте [`.env.example`](.env.example) в `api/.env` и заполните значения. Файл `.env` в git не коммитить.
