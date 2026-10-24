@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import './App.css'
 
@@ -90,9 +90,69 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [ttsError, setTtsError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [playingIndex, setPlayingIndex] = useState<number | null>(null)
   const [sessionSummary, setSessionSummary] = useState<string | null>(null)
   const [awaitingNewSession, setAwaitingNewSession] = useState(false)
+  // iOS/Safari: Audio.play() needs a prior user gesture in the session.
+  const userGestureRef = useRef(false)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const objectUrlRef = useRef<string | null>(null)
+
+  function markUserGesture() {
+    userGestureRef.current = true
+  }
+
+  function stopAudio() {
+    if (audioRef.current) {
+      audioRef.current.pause()
+      audioRef.current = null
+    }
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current)
+      objectUrlRef.current = null
+    }
+    setPlayingIndex(null)
+  }
+
+  async function playAssistantText(text: string, index: number, opts?: { auto?: boolean }) {
+    if (!assistant || !text.trim()) return
+    if (opts?.auto && !userGestureRef.current) return
+
+    markUserGesture()
+    setTtsError(null)
+    stopAudio()
+    setPlayingIndex(index)
+
+    try {
+      const res = await fetch(`${API_BASE}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          voice_id: assistant.voice_id,
+        }),
+      })
+      if (!res.ok) throw new Error(await readError(res))
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      objectUrlRef.current = url
+      const audio = new Audio(url)
+      audioRef.current = audio
+      audio.onended = () => {
+        stopAudio()
+      }
+      audio.onerror = () => {
+        setTtsError('播放失败')
+        stopAudio()
+      }
+      await audio.play()
+    } catch (err) {
+      setTtsError(err instanceof Error ? err.message : 'TTS failed')
+      stopAudio()
+    }
+  }
 
   async function ensureSession(seed?: ChatMessage[]): Promise<Session> {
     const res = await fetch(`${API_BASE}/sessions`, {
@@ -137,10 +197,12 @@ function App() {
     })()
     return () => {
       cancelled = true
+      stopAudio()
     }
   }, [])
 
   async function chooseGender(gender: Gender) {
+    markUserGesture()
     setBusy(true)
     setError(null)
     try {
@@ -170,6 +232,7 @@ function App() {
   }
 
   async function startNewSession() {
+    markUserGesture()
     setBusy(true)
     setError(null)
     try {
@@ -183,8 +246,11 @@ function App() {
 
   async function endSession() {
     if (!sessionId) return
+    markUserGesture()
+    stopAudio()
     setBusy(true)
     setError(null)
+    setTtsError(null)
     try {
       const res = await fetch(`${API_BASE}/sessions/${sessionId}/end`, {
         method: 'POST',
@@ -213,11 +279,13 @@ function App() {
     const text = draft.trim()
     if (!text || !assistant || !user || !sessionId) return
 
+    markUserGesture()
     const nextHistory = [...messages, { role: 'user' as const, content: text }]
     setMessages(nextHistory)
     setDraft('')
     setBusy(true)
     setError(null)
+    setTtsError(null)
 
     try {
       const res = await fetch(`${API_BASE}/chat`, {
@@ -231,7 +299,10 @@ function App() {
       })
       if (!res.ok) throw new Error(await readError(res))
       const data = (await res.json()) as { reply: string }
-      setMessages([...nextHistory, { role: 'assistant', content: data.reply }])
+      const withReply = [...nextHistory, { role: 'assistant' as const, content: data.reply }]
+      setMessages(withReply)
+      // Autoplay only after a user gesture (Send counts). Failures stay in ttsError.
+      void playAssistantText(data.reply, withReply.length - 1, { auto: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Chat failed')
       setMessages(messages)
@@ -316,7 +387,19 @@ function App() {
         )}
         {messages.map((m, i) => (
           <div key={`${m.role}-${i}`} className={`bubble ${m.role}`}>
-            {m.content}
+            <div className="bubble-text">{m.content}</div>
+            {m.role === 'assistant' && (
+              <button
+                type="button"
+                className="listen"
+                disabled={busy && playingIndex !== i}
+                aria-label="听"
+                aria-pressed={playingIndex === i}
+                onClick={() => void playAssistantText(m.content, i)}
+              >
+                {playingIndex === i ? '…' : '听'}
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -334,6 +417,11 @@ function App() {
         </button>
       </form>
 
+      {ttsError && (
+        <p className="error tts-error" role="status">
+          听：{ttsError}
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
     </main>
   )

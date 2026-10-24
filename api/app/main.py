@@ -1,4 +1,4 @@
-"""Thin BFF for zhongwen-assistant. Stage 2: sessions + fact memory."""
+"""Thin BFF for zhongwen-assistant. Stage 3: sessions, memory, TTS."""
 
 from __future__ import annotations
 
@@ -9,11 +9,13 @@ from typing import Any, Literal
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from . import db
 from . import llm
+from . import tts
 from .onboarding import pick_name, pick_voice_id
 
 # Load api/.env when present (keys never live in web/).
@@ -26,7 +28,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="zhongwen-assistant", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="zhongwen-assistant", version="0.3.0", lifespan=lifespan)
 
 _cors = os.getenv("CORS_ORIGINS", "http://localhost:5173")
 app.add_middleware(
@@ -101,19 +103,22 @@ class SttResponse(BaseModel):
 
 class TtsRequest(BaseModel):
     text: str
-    voice: str = "zh-CN"
-
-
-class TtsResponse(BaseModel):
-    text: str
-    voice: str
-    audio_url: str | None = None
-    note: str
-    stub: Literal[True] = True
+    voice_id: str | None = Field(
+        default=None,
+        description="Profile voice_id (e.g. zh-CN-female-1). Defaults to assistant.voice_id.",
+    )
+    voice: str | None = Field(
+        default=None,
+        description="Optional provider voice override (e.g. nova). Prefer voice_id.",
+    )
 
 
 def _llm_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"LLM request failed: {exc}")
+
+
+def _tts_http_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=502, detail=f"TTS request failed: {exc}")
 
 
 def _require_assistant() -> db.Assistant:
@@ -323,11 +328,54 @@ async def stt(audio: UploadFile = File(...)) -> SttResponse:
     return SttResponse(text=f"[stub stt] received {name}")
 
 
-@app.post("/tts", response_model=TtsResponse)
-def tts(body: TtsRequest) -> TtsResponse:
-    return TtsResponse(
-        text=body.text,
-        voice=body.voice,
-        audio_url=None,
-        note="Stub: no audio generated yet",
+@app.post(
+    "/tts",
+    responses={
+        200: {
+            "content": {"audio/mpeg": {}},
+            "description": "MP3 (or other audio/*) binary. "
+            "Headers: X-Voice-Id, X-Provider-Voice.",
+        }
+    },
+)
+async def synthesize_speech(body: TtsRequest) -> Response:
+    """Synthesize speech. Client plays audio after assistant reply (thin BFF).
+
+    Contract: success body is raw audio bytes (Content-Type: audio/*),
+    not JSON. Empty text → 400; missing TTS_* → 503.
+    """
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is empty")
+
+    voice_id = (body.voice_id or "").strip() or None
+    voice = (body.voice or "").strip() or None
+    if voice_id is None and voice is None:
+        assistant = db.get_assistant()
+        if assistant is None:
+            raise HTTPException(
+                status_code=400,
+                detail="voice_id required when no assistant profile exists",
+            )
+        voice_id = assistant.voice_id
+
+    try:
+        result = await tts.synthesize(text=text, voice_id=voice_id, voice=voice)
+    except tts.TtsNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise _tts_http_error(exc) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return Response(
+        content=result.audio,
+        media_type=result.media_type,
+        headers={
+            "X-Voice-Id": result.voice_id,
+            "X-Provider-Voice": result.provider_voice,
+            "Cache-Control": "no-store",
+        },
     )

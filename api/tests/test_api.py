@@ -253,12 +253,60 @@ def test_stt_stub(client: TestClient) -> None:
     assert r.json()["stub"] is True
 
 
-def test_tts_stub(client: TestClient) -> None:
-    r = client.post("/tts", json={"text": "你好", "voice": "zh-CN"})
+def test_tts_returns_audio(
+    client: TestClient, tts_env, mock_tts_http: list
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    r = client.post("/tts", json={"text": "你好"})
     assert r.status_code == 200
-    body = r.json()
-    assert body["stub"] is True
-    assert body["audio_url"] is None
+    assert r.headers["content-type"].startswith("audio/")
+    assert r.content.startswith(b"FAKE-MP3:")
+    assert r.headers.get("x-voice-id") == "zh-CN-female-1"
+    assert r.headers.get("x-provider-voice") == "nova"
+    assert mock_tts_http
+    assert mock_tts_http[-1]["json"]["voice"] == "nova"
+    assert mock_tts_http[-1]["json"]["input"] == "你好"
+    assert mock_tts_http[-1]["url"].endswith("/audio/speech")
+
+
+def test_tts_maps_female_and_male_voices(
+    client: TestClient, tts_env, mock_tts_http: list
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    female = client.post(
+        "/tts", json={"text": "你好", "voice_id": "zh-CN-female-1"}
+    )
+    assert female.status_code == 200
+    assert female.headers.get("x-provider-voice") == "nova"
+    female_audio = female.content
+
+    male = client.post(
+        "/tts", json={"text": "你好", "voice_id": "zh-CN-male-1"}
+    )
+    assert male.status_code == 200
+    assert male.headers.get("x-provider-voice") == "onyx"
+    assert male.content != female_audio
+    assert male.content == b"FAKE-MP3:onyx"
+
+
+def test_tts_empty_text_returns_400(
+    client: TestClient, tts_env, mock_tts_http: list
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    r = client.post("/tts", json={"text": "   "})
+    assert r.status_code == 400
+    assert mock_tts_http == []
+
+
+def test_tts_without_config_returns_503(
+    tmp_db, llm_env, mock_llm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in ("TTS_API_KEY", "TTS_BASE_URL", "TTS_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    with TestClient(app) as client:
+        client.post("/onboarding", json={"gender": "female"})
+        r = client.post("/tts", json={"text": "你好"})
+    assert r.status_code == 503
 
 
 def test_cors_preflight(client: TestClient) -> None:

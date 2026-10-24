@@ -21,22 +21,32 @@ cd zhongwen-assistant
 PWA (web/)  →  HTTPS  →  Thin API (api/)  →  LLM | STT | TTS  (отдельные модули)
 ```
 
-Ключи провайдеров только на бэкенде. Скопируйте [`.env.example`](.env.example) в `api/.env` и заполните `LLM_*`. Файл `.env` и `api/data/*.db` в git не коммитить.
+Ключи провайдеров только на бэкенде. Скопируйте [`.env.example`](.env.example) в `api/.env` и заполните `LLM_*` и `TTS_*`. Файл `.env` и `api/data/*.db` в git не коммитить.
 
-## Этап 2 (сейчас)
+## Этап 3 (сейчас)
 
-- Выбор пола ассистента → имя + `voice_id` в SQLite
-- Сессии: `POST /sessions` (если есть открытая — вернуть её), `POST /sessions/{id}/end` → LLM-extract → merge фактов
-- Текстовый чат: `POST /chat` с обязательным `session_id`; реплики на сервере
-- `GET /me` включает `active_session` (с сообщениями); `/stt` и `/tts` пока заглушки
+- Выбор пола ассистента → имя + `voice_id` (`zh-CN-female-1` / `zh-CN-male-1`) в SQLite
+- Сессии: `POST /sessions`, `POST /sessions/{id}/end` → LLM-extract → merge фактов
+- Текстовый чат: `POST /chat` с `session_id`
+- **TTS:** `POST /tts` → бинарное `audio/mpeg` (OpenAI-compatible `/audio/speech`); голос из `assistant.voice_id` (female→nova, male→onyx по умолчанию)
+- UI: кнопка **听** у ответа ассистента (+ автоplay после Send, если был user gesture)
+- `/stt` пока заглушка
+
+### Контракт `POST /tts`
+
+```json
+{ "text": "你好", "voice_id": "zh-CN-female-1" }
+```
+
+`voice_id` опционален: если не передан — берётся из профиля ассистента. Успех: тело ответа — сырые байты аудио (`Content-Type: audio/mpeg`), заголовки `X-Voice-Id`, `X-Provider-Voice`. Пустой `text` → 400; нет `TTS_API_KEY` / `TTS_BASE_URL` → 503. Stub JSON убран.
 
 ## Запуск
 
-Нужны `LLM_API_KEY`, `LLM_BASE_URL` (OpenAI-compatible, например `https://api.openai.com/v1`), `LLM_MODEL` в `api/.env`.
+Нужны `LLM_*` и для озвучки `TTS_API_KEY`, `TTS_BASE_URL` (например `https://api.openai.com/v1`), опционально `TTS_MODEL=tts-1` в `api/.env`.
 
 ```bash
 make setup   # один раз: venv, deps, api/.env (из .env.example), npm install
-# отредактируйте api/.env — заполните LLM_*
+# отредактируйте api/.env — заполните LLM_* и TTS_*
 make up      # API :8000 + Vite :5173 (Ctrl+C останавливает оба)
 ```
 
@@ -47,5 +57,5 @@ Web: `http://localhost:5173`. API: `http://localhost:8000`, docs: `http://localh
 ### Тесты
 
 ```bash
-make test   # pytest в api/ (временная SQLite, LLM замокан)
+make test   # pytest в api/ (временная SQLite, LLM/TTS замоканы)
 ```

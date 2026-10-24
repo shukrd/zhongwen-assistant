@@ -114,8 +114,11 @@ h1 {
   max-width: 85%;
   padding: 0.65rem 0.85rem;
   line-height: 1.5;
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.bubble-text {
+  white-space: pre-wrap;
 }
 
 .bubble.user {
@@ -128,6 +131,35 @@ h1 {
   align-self: flex-start;
   background: #e8ebe6;
   color: #1a1f24;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.listen {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+  border: 1px solid #8a9399;
+  background: transparent;
+  color: #1f2a32;
+}
+
+.listen:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.listen:not(:disabled):hover,
+.listen[aria-pressed='true'] {
+  border-color: #1f2a32;
+  background: #dfe4dc;
+}
+
+.tts-error {
+  font-size: 0.9rem;
 }
 
 .composer {

@@ -50,7 +50,7 @@ mic/text → BFF
 ```
 
 - **LLM:** OpenAI-compatible Chat Completions. Свой клиент, свой env. Используется для диалога и для дистилляции фактов в конце сессии.
-- **STT / TTS:** отдельные модули и env. Реализация — этапы 3–4. По умолчанию OpenAI-compatible audio API, но другой код/конфиг, чтобы вендора можно было сменить независимо от LLM.
+- **STT / TTS:** отдельные модули и env. TTS — этап 3; STT — этап 4. По умолчанию OpenAI-compatible audio API, но другой код/конфиг, чтобы вендора можно было сменить независимо от LLM.
 
 Системный промпт диалога собирает: имя/пол/`self_facts` ассистента, краткие заметки о пользователе, правило коротких простых фраз; не противоречить уже известным фактам о себе.
 
@@ -123,4 +123,4 @@ mic → /stt → text → /chat → LLM → reply → /tts → audio
 
 ## Текущее состояние репозитория
 
-**Этап 2 сделан:** сессии (`POST /sessions`, `POST /sessions/{id}/end`), сообщения в SQLite, LLM-extract → merge в `user.notes` / `user.interests` / `assistant.self_facts`, чат с обязательным `session_id` и актуальными фактами в system prompt. UI: «结束会话» и новая сессия. `/stt` и `/tts` — заглушки. Следующее — **этап 3** (TTS).
+**Этап 3 сделан:** реальный TTS-модуль (`TTS_*`, OpenAI-compatible `/audio/speech`), `POST /tts` отдаёт `audio/mpeg` по `assistant.voice_id` (female ≠ male). UI: кнопка «听» + автоplay после Send при наличии user gesture. Сессии и память этапа 2 без изменений. `/stt` — заглушка. Следующее — **этап 4** (STT).
