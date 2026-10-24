@@ -13,7 +13,7 @@ git clone /home/rush/share/zhongwen-assistant zhongwen-assistant
 cd zhongwen-assistant
 ```
 
-Рабочая копия по умолчанию: `/home/rush/zhongwen-assistant`, `origin` → `/home/rush/share/zhongwen-assistant`.
+Рабочая копия по умолчанию: `/home/rush/repo/zhongwen-assistant`, `origin` → `/home/rush/share/zhongwen-assistant`.
 
 ## Схема
 
@@ -31,27 +31,20 @@ PWA (web/)  →  HTTPS  →  Thin API (api/)  →  LLM | STT | TTS  (отдел�
 
 ## Запуск
 
-### API
-
-Нужны `LLM_API_KEY`, `LLM_BASE_URL` (OpenAI-compatible, например `https://api.openai.com/v1`), `LLM_MODEL`.
+Нужны `LLM_API_KEY`, `LLM_BASE_URL` (OpenAI-compatible, например `https://api.openai.com/v1`), `LLM_MODEL` в `api/.env`.
 
 ```bash
-cd api
-python3 -m venv .venv   # или: uv venv
-source .venv/bin/activate
-pip install -r requirements.txt   # или: uv pip install -r requirements.txt
-cp ../.env.example .env           # заполните LLM_*
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+make setup   # один раз: venv, deps, api/.env (из .env.example), npm install
+# отредактируйте api/.env — заполните LLM_*
+make up      # API :8000 + Vite :5173 (Ctrl+C останавливает оба)
 ```
 
-SQLite: `api/data/app.db` (создаётся автоматически).
+Отдельно: `make api`, `make web`. SQLite: `api/data/app.db` (создаётся автоматически).
 
-### Web
+Web: `http://localhost:5173`. API: `http://localhost:8000`, docs: `http://localhost:8000/docs`.
+
+### Тесты
 
 ```bash
-cd web
-npm install
-npm run dev
+make test   # pytest в api/ (временная SQLite, LLM замокан)
 ```
-
-Откройте URL Vite (обычно `http://localhost:5173`). API: `http://localhost:8000`, docs: `http://localhost:8000/docs`.

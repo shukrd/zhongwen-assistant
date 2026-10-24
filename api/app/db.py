@@ -81,11 +81,12 @@ def _parse_json_list(raw: str | None) -> list[str]:
 
 
 def get_user(user_id: str = "default") -> User:
+    init_db()
     with _connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     if row is None:
-        init_db()
-        return get_user(user_id)
+        # Should not happen after init_db seeds `default`.
+        raise RuntimeError(f"user {user_id!r} missing after init_db")
     return User(
         id=row["id"],
         display_name=row["display_name"],
@@ -96,6 +97,7 @@ def get_user(user_id: str = "default") -> User:
 
 
 def get_assistant() -> Assistant | None:
+    init_db()
     with _connect() as conn:
         row = conn.execute("SELECT * FROM assistants WHERE id = 1").fetchone()
     if row is None:
@@ -110,6 +112,7 @@ def get_assistant() -> Assistant | None:
 
 
 def create_assistant(*, gender: Gender, name: str, voice_id: str) -> Assistant:
+    init_db()
     created_at = datetime.now(timezone.utc).isoformat()
     with _connect() as conn:
         conn.execute(
