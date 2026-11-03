@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from typing import Any
@@ -226,7 +227,9 @@ def build_stt_correct_prompt(level: str) -> str:
 - 优先保留与「拼音参考」相近的发音（同音/近音字）。
 - 结合对话上下文，选择最可能的原意。
 - 优先使用学习者水平内的常用词。
-- 若原文已经合理，原样返回，不要改写风格或扩写。
+- 只做少量同音/近音字替换；不要改写整句、不要扩写、不要润色。
+- 改动应尽量少，长度接近原文。
+- 若原文已经合理，原样返回。
 - 只输出修正后的中文原文，不要解释、不要引号、不要 markdown。"""
 
 
@@ -239,6 +242,47 @@ def _strip_stt_correction(raw: str) -> str:
     if len(text) >= 2 and text[0] in "\"'「『" and text[-1] in "\"'」』":
         text = text[1:-1].strip()
     return text
+
+
+def char_edit_distance(a: str, b: str) -> int:
+    """Unicode code-point Levenshtein distance (suitable for Chinese characters)."""
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    # Ensure b is the shorter row to save memory.
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, start=1):
+        curr = [i]
+        for j, cb in enumerate(b, start=1):
+            ins = curr[j - 1] + 1
+            delete = prev[j] + 1
+            sub = prev[j - 1] + (0 if ca == cb else 1)
+            curr.append(min(ins, delete, sub))
+        prev = curr
+    return prev[-1]
+
+
+def stt_correction_acceptable(raw: str, corrected: str) -> bool:
+    """Reject corrections that rewrite too much of the ASR text.
+
+    Accept if char edit distance <= max(2, ceil(0.35 * len(raw)))
+    and absolute length delta <= 3.
+    """
+    raw_s = (raw or "").strip()
+    corr_s = (corrected or "").strip()
+    if not corr_s:
+        return False
+    if raw_s == corr_s:
+        return True
+    if abs(len(corr_s) - len(raw_s)) > 3:
+        return False
+    limit = max(2, math.ceil(len(raw_s) * 0.35))
+    return char_edit_distance(raw_s, corr_s) <= limit
 
 
 async def correct_stt_transcript(

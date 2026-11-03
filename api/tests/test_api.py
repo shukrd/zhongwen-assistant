@@ -354,6 +354,29 @@ def test_stt_correction_failure_falls_back_to_raw(
     assert data["raw_text"] == data["text"]
 
 
+def test_stt_rejects_over_edited_correction(
+    client: TestClient, stt_env, mock_stt_http: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    session_id = client.post("/sessions", json={}).json()["session"]["id"]
+
+    async def rewrite_correct(**_kwargs: object) -> str:
+        # Far from ASR text — gate should keep raw.
+        return "我想去北京旅行，明天早上见。"
+
+    monkeypatch.setattr(llm, "correct_stt_transcript", rewrite_correct)
+
+    r = client.post(
+        "/stt",
+        data={"session_id": session_id},
+        files={"audio": ("clip.webm", b"fake-audio-bytes", "audio/webm")},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["raw_text"] == "你好，我在学习中文。"
+    assert data["text"] == data["raw_text"]
+
+
 def test_stt_empty_upload_returns_400(
     client: TestClient, stt_env, mock_stt_http: list
 ) -> None:

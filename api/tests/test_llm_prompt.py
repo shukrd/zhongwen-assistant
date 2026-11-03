@@ -1,7 +1,11 @@
 """System prompt includes profile fields and HSK guidance."""
 
 from app.db import Assistant, User
-from app.llm import build_system_prompt
+from app.llm import (
+    build_system_prompt,
+    char_edit_distance,
+    stt_correction_acceptable,
+)
 
 
 def test_build_system_prompt_includes_name_and_level() -> None:
@@ -33,3 +37,25 @@ def test_build_system_prompt_adapts_to_hsk3() -> None:
     prompt = build_system_prompt(assistant, user)
     assert "HSK3" in prompt
     assert "HSK1–3" in prompt or "HSK1-3" in prompt
+
+
+def test_char_edit_distance_basic() -> None:
+    assert char_edit_distance("", "") == 0
+    assert char_edit_distance("你好", "你好") == 0
+    assert char_edit_distance("买", "卖") == 1
+    assert char_edit_distance("学习中文", "学中文") == 1
+
+
+def test_stt_correction_acceptable_allows_small_homophone_fixes() -> None:
+    raw = "你好，我在学习中文。"
+    assert stt_correction_acceptable(raw, raw)
+    assert stt_correction_acceptable(raw, "你好，我在学中文。")
+    assert stt_correction_acceptable("我想买茶", "我想卖茶")
+
+
+def test_stt_correction_acceptable_rejects_rewrites() -> None:
+    raw = "你好，我在学习中文。"
+    assert not stt_correction_acceptable(raw, "我想去北京旅行，明天早上见。")
+    assert not stt_correction_acceptable(raw, "")
+    # Length delta > 3
+    assert not stt_correction_acceptable("你好", "你好你好你好你好")

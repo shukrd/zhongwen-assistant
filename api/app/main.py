@@ -450,7 +450,10 @@ async def speech_to_text(
                 history=history,
                 level=level,
             )
-            if corrected.strip():
+            # Drop rewrites that change too much — keep raw ASR instead.
+            if corrected.strip() and llm.stt_correction_acceptable(
+                raw_text, corrected
+            ):
                 text = corrected.strip()
         except llm.LlmNotConfiguredError:
             pass
