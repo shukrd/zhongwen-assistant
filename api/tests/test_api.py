@@ -275,8 +275,9 @@ def test_end_session_without_llm_returns_503(
 
 
 def test_stt_returns_text(
-    client: TestClient, stt_env, mock_stt_http: list
+    client: TestClient, stt_env, mock_stt_http: list, mock_llm: list
 ) -> None:
+    before = len(mock_llm)
     r = client.post(
         "/stt",
         files={"audio": ("clip.webm", b"fake-audio-bytes", "audio/webm")},
@@ -284,13 +285,73 @@ def test_stt_returns_text(
     assert r.status_code == 200
     data = r.json()
     assert data["text"] == "你好，我在学习中文。"
+    assert data["raw_text"] == "你好，我在学习中文。"
     assert "stub" not in data
     assert mock_stt_http
     assert mock_stt_http[-1]["url"].endswith("/audio/transcriptions")
     assert mock_stt_http[-1]["data"].get("language") == "zh"
     assert mock_stt_http[-1]["data"].get("model") == "whisper-1"
+    assert "prompt" not in mock_stt_http[-1]["data"]
     assert mock_stt_http[-1]["files"]["filename"] == "clip.webm"
     assert mock_stt_http[-1]["files"]["nbytes"] == len(b"fake-audio-bytes")
+    assert len(mock_llm) == before  # no LLM correction without session_id
+
+
+def test_stt_with_session_corrects_and_sends_prompt(
+    client: TestClient, stt_env, mock_stt_http: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    session_id = client.post("/sessions", json={}).json()["session"]["id"]
+    db.add_message(session_id, "assistant", "你喜欢喝茶吗？")
+
+    async def fake_correct(
+        *,
+        raw_text: str,
+        pinyin: str,
+        history: list[dict[str, str]],
+        level: str,
+    ) -> str:
+        assert raw_text == "你好，我在学习中文。"
+        assert pinyin  # learning.pinyin_line should produce syllables
+        assert any("喝茶" in m.get("content", "") for m in history)
+        assert level in ("hsk1", "hsk2", "hsk3")
+        return "你好，我在学中文。"
+
+    monkeypatch.setattr(llm, "correct_stt_transcript", fake_correct)
+
+    r = client.post(
+        "/stt",
+        data={"session_id": session_id},
+        files={"audio": ("clip.webm", b"fake-audio-bytes", "audio/webm")},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["raw_text"] == "你好，我在学习中文。"
+    assert data["text"] == "你好，我在学中文。"
+    assert mock_stt_http[-1]["data"].get("prompt")
+    assert "喝茶" in mock_stt_http[-1]["data"]["prompt"]
+
+
+def test_stt_correction_failure_falls_back_to_raw(
+    client: TestClient, stt_env, mock_stt_http: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client.post("/onboarding", json={"gender": "female"})
+    session_id = client.post("/sessions", json={}).json()["session"]["id"]
+
+    async def failing_correct(**_kwargs: object) -> str:
+        raise RuntimeError("correct boom")
+
+    monkeypatch.setattr(llm, "correct_stt_transcript", failing_correct)
+
+    r = client.post(
+        "/stt",
+        data={"session_id": session_id},
+        files={"audio": ("clip.webm", b"fake-audio-bytes", "audio/webm")},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["text"] == "你好，我在学习中文。"
+    assert data["raw_text"] == data["text"]
 
 
 def test_stt_empty_upload_returns_400(

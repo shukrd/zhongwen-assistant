@@ -212,3 +212,57 @@ async def extract_session_facts(
         temperature=0.2,
     )
     return parse_extracted_facts(raw)
+
+
+def build_stt_correct_prompt(level: str) -> str:
+    """System prompt for fixing Chinese ASR errors using pinyin + dialogue context."""
+    level_label = (level or "hsk1").strip().lower()
+    if level_label not in ("hsk1", "hsk2", "hsk3"):
+        level_label = "hsk1"
+    return f"""你是中文语音识别纠错助手。学习者水平约 {level_label.upper()}。
+
+任务：根据对话上下文和拼音，修正 ASR（语音识别）可能的错字/同音错误。
+规则：
+- 优先保留与「拼音参考」相近的发音（同音/近音字）。
+- 结合对话上下文，选择最可能的原意。
+- 优先使用学习者水平内的常用词。
+- 若原文已经合理，原样返回，不要改写风格或扩写。
+- 只输出修正后的中文原文，不要解释、不要引号、不要 markdown。"""
+
+
+def _strip_stt_correction(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:\w+)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    # Drop wrapping quotes if the model added them.
+    if len(text) >= 2 and text[0] in "\"'「『" and text[-1] in "\"'」』":
+        text = text[1:-1].strip()
+    return text
+
+
+async def correct_stt_transcript(
+    *,
+    raw_text: str,
+    pinyin: str,
+    history: list[dict[str, str]],
+    level: str,
+) -> str:
+    """Rewrite ASR text using dialogue context + pinyin. Same LLM module, separate prompt."""
+    raw = (raw_text or "").strip()
+    if not raw:
+        return raw
+    transcript = _format_transcript(history[-12:] if history else [])
+    py = (pinyin or "").strip() or "（无）"
+    user_content = (
+        f"对话上下文：\n{transcript}\n\n"
+        f"语音识别原文：{raw}\n"
+        f"拼音参考：{py}\n\n"
+        "请输出最可能的正确中文（仅原文，不要解释）："
+    )
+    corrected = await chat_completion(
+        system=build_stt_correct_prompt(level),
+        messages=[{"role": "user", "content": user_content}],
+        temperature=0.2,
+    )
+    return _strip_stt_correction(corrected) or raw

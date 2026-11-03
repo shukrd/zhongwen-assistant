@@ -65,6 +65,18 @@ def mock_llm(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
                 },
                 ensure_ascii=False,
             )
+        # STT post-correction: echo the ASR line unchanged by default.
+        if "语音识别纠错" in system or "语音识别原文" in (
+            messages[-1].get("content") if messages else ""
+        ):
+            content = messages[-1].get("content", "") if messages else ""
+            marker = "语音识别原文："
+            if marker in content:
+                rest = content.split(marker, 1)[1]
+                line = rest.split("\n", 1)[0].strip()
+                if line:
+                    return line
+            return "你好，我在学习中文。"
         if any("自我介绍" in m.get("content", "") for m in messages):
             return "你好！我是小美。我们一起学中文吧！"
         # Second-session style: echo whether memory appears in system prompt.

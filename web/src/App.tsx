@@ -423,12 +423,15 @@ function App() {
       const ext = extensionForMime(mimeType || blob.type)
       const form = new FormData()
       form.append('audio', blob, `recording.${ext}`)
+      if (sessionId) {
+        form.append('session_id', sessionId)
+      }
       const res = await fetch(`${API_BASE}/stt`, {
         method: 'POST',
         body: form,
       })
       if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as { text: string }
+      const data = (await res.json()) as { text: string; raw_text?: string }
       const text = (data.text || '').trim()
       if (!text) throw new Error('空的识别结果')
       setDraft(text)

@@ -75,8 +75,12 @@ async def transcribe(
     filename: str | None = None,
     content_type: str | None = None,
     language: str = "zh",
+    prompt: str | None = None,
 ) -> str:
-    """Call OpenAI-compatible POST {STT_BASE_URL}/audio/transcriptions → text."""
+    """Call OpenAI-compatible POST {STT_BASE_URL}/audio/transcriptions → text.
+
+    Optional ``prompt`` biases vocabulary/context (Whisper-compatible).
+    """
     api_key, base_url, model = _settings()
     _validate_audio(audio, content_type)
 
@@ -86,6 +90,9 @@ async def transcribe(
     data: dict[str, Any] = {"model": model}
     if language.strip():
         data["language"] = language.strip()
+    prompt_text = (prompt or "").strip()
+    if prompt_text:
+        data["prompt"] = prompt_text
 
     files = {"file": (name, audio, mime)}
     url = f"{base_url}/audio/transcriptions"

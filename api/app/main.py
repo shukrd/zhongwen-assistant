@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from httpx import HTTPError
@@ -113,6 +113,7 @@ class EndSessionResponse(BaseModel):
 
 class SttResponse(BaseModel):
     text: str
+    raw_text: str | None = None
 
 
 class TtsRequest(BaseModel):
@@ -137,6 +138,27 @@ def _tts_http_error(exc: Exception) -> HTTPException:
 
 def _stt_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"STT request failed: {exc}")
+
+
+def _build_stt_whisper_prompt(
+    history: list[dict[str, str]], level: str
+) -> str | None:
+    """Short context + HSK vocab bias for Whisper-compatible ``prompt``."""
+    chunks: list[str] = []
+    for m in history[-8:]:
+        content = (m.get("content") or "").strip()
+        if content:
+            chunks.append(content)
+    known = sorted(learning.known_words_for_level(level))
+    vocab = " ".join(known[:50])
+    parts: list[str] = []
+    if chunks:
+        parts.append("。".join(chunks))
+    if vocab:
+        parts.append(vocab)
+    if not parts:
+        return None
+    return " ".join(parts)[:400]
 
 
 def _require_assistant() -> db.Assistant:
@@ -366,22 +388,48 @@ async def chat(body: ChatRequest) -> ChatResponse:
 
 
 @app.post("/stt", response_model=SttResponse)
-async def speech_to_text(audio: UploadFile = File(...)) -> SttResponse:
+async def speech_to_text(
+    audio: UploadFile = File(...),
+    session_id: str | None = Form(None),
+) -> SttResponse:
     """Transcribe uploaded audio. Client sends resulting text to /chat (thin BFF).
 
-    Success: JSON { "text": "..." }. Empty/broken file → 400; missing STT_* → 503.
+    Optional ``session_id``: Whisper prompt from history + LLM correction
+    (pinyin + dialogue context). Success: { "text", "raw_text" }.
+    Empty/broken file → 400; missing STT_* → 503.
     Does not write to the session or call /chat.
     """
     data = await audio.read()
     content_type = audio.content_type
     filename = audio.filename
 
+    whisper_prompt: str | None = None
+    history: list[dict[str, str]] = []
+    level = "hsk1"
+    can_correct = False
+
+    sid = (session_id or "").strip() or None
+    if sid:
+        session = db.get_session(sid)
+        if session is not None:
+            msgs = db.get_session_messages(sid)
+            history = [
+                {"role": m.role, "content": m.content}
+                for m in msgs
+                if m.role in ("user", "assistant")
+            ][-12:]
+            user = db.get_user()
+            level = learning.normalize_level(user.level)
+            whisper_prompt = _build_stt_whisper_prompt(history, level)
+            can_correct = True
+
     try:
-        text = await stt.transcribe(
+        raw_text = await stt.transcribe(
             audio=data,
             filename=filename,
             content_type=content_type,
             language="zh",
+            prompt=whisper_prompt,
         )
     except stt.SttNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -392,7 +440,25 @@ async def speech_to_text(audio: UploadFile = File(...)) -> SttResponse:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    return SttResponse(text=text)
+    text = raw_text
+    if can_correct:
+        try:
+            py = learning.pinyin_line(raw_text) or ""
+            corrected = await llm.correct_stt_transcript(
+                raw_text=raw_text,
+                pinyin=py,
+                history=history,
+                level=level,
+            )
+            if corrected.strip():
+                text = corrected.strip()
+        except llm.LlmNotConfiguredError:
+            pass
+        except Exception:
+            # Keep raw STT on correction failure — chat path must stay usable.
+            pass
+
+    return SttResponse(text=text, raw_text=raw_text)
 
 
 @app.post(

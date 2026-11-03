@@ -181,6 +181,11 @@ def _pinyin_for(text: str) -> str | None:
     return joined or None
 
 
+def pinyin_line(text: str) -> str | None:
+    """Full-line pinyin for STT correction prompts (tone marks)."""
+    return _pinyin_for(text)
+
+
 def _should_highlight(token: str, known: set[str]) -> bool:
     if not any(_is_cjk(c) for c in token):
         return False
