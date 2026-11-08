@@ -160,6 +160,12 @@ class ListeningListResponse(BaseModel):
     items: list[ListeningExerciseResponse]
 
 
+class CreateListeningRequest(BaseModel):
+    """Создание упражнения аудирования по теме из каталога."""
+
+    topic_id: str = Field(..., description="Id темы из GET /listening/topics.")
+
+
 def _llm_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"LLM request failed: {exc}")
 
@@ -230,6 +236,81 @@ def health() -> dict[str, str]:
 def listening_topics() -> ListeningTopicsResponse:
     """Статический каталог тем для режима аудирования (без LLM)."""
     return ListeningTopicsResponse.model_validate(listening.topics_payload())
+
+
+@app.post("/listening", response_model=ListeningExerciseResponse)
+async def create_listening_exercise(
+    body: CreateListeningRequest,
+) -> ListeningExerciseResponse:
+    """Сгенерировать рассказ (LLM) → озвучить (TTS) → сохранить упражнение + mp3."""
+    topic_id = (body.topic_id or "").strip()
+    if not topic_id:
+        raise HTTPException(status_code=400, detail="Пустой topic_id")
+    topic = listening.get_topic(topic_id)
+    if topic is None:
+        raise HTTPException(
+            status_code=400, detail=f"Неизвестный topic_id: {topic_id}"
+        )
+
+    assistant = _require_assistant()
+    user = db.get_user()
+    level = learning.normalize_level(user.level)
+
+    try:
+        llm.ensure_configured()
+    except llm.LlmNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    try:
+        tts.ensure_configured()
+    except tts.TtsNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    try:
+        text = await llm.generate_listening_story(
+            level=level, topic_title=topic["title"]
+        )
+    except llm.LlmNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Запрос к LLM не удался: {exc}"
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Запрос к LLM не удался: {exc}"
+        ) from exc
+
+    text = (text or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=502, detail="Пустой рассказ аудирования от LLM"
+        )
+
+    try:
+        audio_result = await tts.synthesize(text=text, voice_id=assistant.voice_id)
+    except tts.TtsNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Запрос к TTS не удался: {exc}"
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Запрос к TTS не удался: {exc}"
+        ) from exc
+
+    exercise = db.create_listening_exercise(
+        topic_id=topic["id"],
+        topic_title=topic["title"],
+        level=level,
+        text=text,
+        audio=audio_result.audio,
+    )
+    return ListeningExerciseResponse.model_validate(
+        db.listening_exercise_to_dict(exercise)
+    )
 
 
 @app.get("/listening", response_model=ListeningListResponse)
