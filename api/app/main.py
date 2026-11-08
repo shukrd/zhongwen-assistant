@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from . import db
 from . import learning
+from . import listening
 from . import llm
 from . import stt
 from . import tts
@@ -128,6 +129,37 @@ class TtsRequest(BaseModel):
     )
 
 
+class ListeningTopic(BaseModel):
+    """Тема из статического каталога аудирования."""
+
+    id: str
+    title: str
+
+
+class ListeningTopicsResponse(BaseModel):
+    """Ответ со списком тем аудирования."""
+
+    topics: list[ListeningTopic]
+
+
+class ListeningExerciseResponse(BaseModel):
+    """Метаданные сохранённого упражнения аудирования (без аудио)."""
+
+    id: str
+    user_id: str
+    topic_id: str
+    topic_title: str
+    level: str
+    text: str
+    created_at: str
+
+
+class ListeningListResponse(BaseModel):
+    """История упражнений аудирования."""
+
+    items: list[ListeningExerciseResponse]
+
+
 def _llm_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail=f"LLM request failed: {exc}")
 
@@ -192,6 +224,55 @@ def _me_response() -> MeResponse:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/listening/topics", response_model=ListeningTopicsResponse)
+def listening_topics() -> ListeningTopicsResponse:
+    """Статический каталог тем для режима аудирования (без LLM)."""
+    return ListeningTopicsResponse.model_validate(listening.topics_payload())
+
+
+@app.get("/listening", response_model=ListeningListResponse)
+def listening_exercises() -> ListeningListResponse:
+    """История сохранённых упражнений аудирования (сначала новые)."""
+    items = [
+        ListeningExerciseResponse.model_validate(db.listening_exercise_to_dict(e))
+        for e in db.get_listening_exercises()
+    ]
+    return ListeningListResponse(items=items)
+
+
+@app.get("/listening/{exercise_id}", response_model=ListeningExerciseResponse)
+def get_listening_exercise(exercise_id: str) -> ListeningExerciseResponse:
+    exercise = db.get_listening_exercise(exercise_id)
+    if exercise is None:
+        raise HTTPException(status_code=404, detail="Упражнение аудирования не найдено")
+    return ListeningExerciseResponse.model_validate(
+        db.listening_exercise_to_dict(exercise)
+    )
+
+
+@app.get(
+    "/listening/{exercise_id}/audio",
+    responses={
+        200: {
+            "content": {"audio/mpeg": {}},
+            "description": "Сохранённый MP3 упражнения аудирования.",
+        }
+    },
+)
+def get_listening_audio(exercise_id: str) -> Response:
+    exercise = db.get_listening_exercise(exercise_id)
+    if exercise is None:
+        raise HTTPException(status_code=404, detail="Упражнение аудирования не найдено")
+    audio_path = db.listening_audio_path(exercise.id)
+    if not audio_path.is_file():
+        raise HTTPException(status_code=404, detail="Аудиофайл упражнения аудирования не найден")
+    return Response(
+        content=audio_path.read_bytes(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/me", response_model=MeResponse)
