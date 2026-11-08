@@ -31,12 +31,18 @@ h1 {
   color: #6b7280;
 }
 
-.gender-row {
+.gender-row,
+.mode-row {
   display: flex;
   gap: 0.75rem;
 }
 
+.hub-prompt {
+  margin-bottom: 0.75rem;
+}
+
 .gender-row button,
+.mode-row button,
 .composer button {
   font: inherit;
   padding: 0.65rem 1.1rem;
@@ -47,12 +53,14 @@ h1 {
 }
 
 .gender-row button:disabled,
+.mode-row button:disabled,
 .composer button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
 .gender-row button:not(:disabled):hover,
+.mode-row button:not(:disabled):hover,
 .composer button:not(:disabled):hover {
   background: #2c3a44;
 }
@@ -258,4 +266,136 @@ h1 {
 .error {
   margin-top: 0.75rem;
   color: #9b1c1c;
+}
+
+.app.listening {
+  gap: 0.25rem;
+}
+
+.listening-section {
+  margin: 0 0 1.25rem;
+}
+
+.section-title {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.topic-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.topic-btn {
+  font: inherit;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+  border: 1px solid #8a9399;
+  background: transparent;
+  color: #1f2a32;
+}
+
+.topic-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.topic-btn:not(:disabled):hover {
+  border-color: #1f2a32;
+  background: #eef1ee;
+}
+
+.current-exercise {
+  padding: 0.75rem 0;
+  border-top: 1px solid #d5d9d3;
+  border-bottom: 1px solid #d5d9d3;
+}
+
+.exercise-meta {
+  margin: 0 0 0.75rem;
+}
+
+.listening-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.text-toggle {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.55rem;
+  cursor: pointer;
+  border: 1px solid #8a9399;
+  background: transparent;
+  color: #1f2a32;
+}
+
+.text-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.text-toggle:not(:disabled):hover,
+.text-toggle[aria-pressed='true'] {
+  border-color: #1f2a32;
+  background: #dfe4dc;
+}
+
+.listening-text {
+  margin: 0;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.listening-text-hidden {
+  margin: 0;
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.history-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  font: inherit;
+  text-align: left;
+  padding: 0.55rem 0.65rem;
+  cursor: pointer;
+  border: 1px solid #d5d9d3;
+  background: transparent;
+  color: #1f2a32;
+}
+
+.history-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.history-item:not(:disabled):hover,
+.history-item.active {
+  border-color: #1f2a32;
+  background: #eef1ee;
+}
+
+.history-title {
+  font-weight: 550;
+}
+
+.history-meta {
+  font-size: 0.82rem;
+  color: #4a5560;
 }
