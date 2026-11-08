@@ -310,3 +310,34 @@ async def correct_stt_transcript(
         temperature=0.2,
     )
     return _strip_stt_correction(corrected) or raw
+
+
+def build_listening_story_prompt(*, level: str, topic_title: str) -> str:
+    """Системный промпт короткого рассказа для аудирования на уровне HSK ученика."""
+    level_label = (level or "hsk1").strip().lower()
+    if level_label not in ("hsk1", "hsk2", "hsk3"):
+        level_label = "hsk1"
+    level_rule = _level_guidance(level_label)
+    title = (topic_title or "").strip() or "日常生活"
+    return f"""你是中文听力练习写作者。学习者水平约 {level_label.upper()}。
+
+规则：
+- {level_rule}
+- 写一篇短故事，大约 5–6 个句子，主题：「{title}」。
+- 只用中文；不要英文、不要标题、不要解释、不要 markdown、不要编号列表。
+- 内容简单、连贯，适合听后理解练习。"""
+
+
+async def generate_listening_story(*, level: str, topic_title: str) -> str:
+    """Сгенерировать короткий китайский рассказ для аудирования (отдельный промпт)."""
+    title = (topic_title or "").strip() or "日常生活"
+    return await chat_completion(
+        system=build_listening_story_prompt(level=level, topic_title=title),
+        messages=[
+            {
+                "role": "user",
+                "content": f"请写一篇关于「{title}」的短故事（约 5–6 句）。",
+            }
+        ],
+        temperature=0.7,
+    )
