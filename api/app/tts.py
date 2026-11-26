@@ -8,15 +8,45 @@ from typing import Any
 
 import httpx
 
-# Stable profile ids (onboarding) → default OpenAI-compatible voice names.
-# Override via TTS_VOICE_MAP JSON, e.g. {"zh-CN-female-1":"shimmer","zh-CN-male-1":"echo"}.
-_DEFAULT_VOICE_MAP: dict[str, str] = {
+# Stable profile ids (onboarding) → provider voice names.
+# Override via TTS_VOICE_MAP JSON.
+# OpenAI / gpt-*-tts defaults:
+_DEFAULT_VOICE_MAP_OPENAI: dict[str, str] = {
     "zh-CN-female-1": "nova",
     "zh-CN-male-1": "onyx",
 }
+# qwen-audio-3.0-tts-plus (AITUNNEL / DashScope): female + male flagship voices.
+_DEFAULT_VOICE_MAP_QWEN: dict[str, str] = {
+    "zh-CN-female-1": "longanlingxin",
+    "zh-CN-male-1": "longanlufeng",
+}
 
-_KNOWN_PROVIDER_VOICES = frozenset(
-    {"alloy", "echo", "fable", "onyx", "nova", "shimmer"}
+_OPENAI_PROVIDER_VOICES = frozenset(
+    {
+        "alloy",
+        "echo",
+        "fable",
+        "onyx",
+        "nova",
+        "shimmer",
+        "ash",
+        "ballad",
+        "coral",
+        "sage",
+        "verse",
+    }
+)
+_QWEN_PROVIDER_VOICES = frozenset(
+    {
+        "longanlingxin",
+        "longanlufeng",
+        "longanfengyue",
+        "longanyuanfei",
+        "longanlingxi",
+        "longanxiaoxin",
+        "longanhuan",
+        "longanhuan_v3.6",
+    }
 )
 
 
@@ -41,10 +71,30 @@ class TtsResult:
         self.voice_id = voice_id
 
 
+def _tts_model() -> str:
+    return (os.getenv("TTS_MODEL") or "tts-1").strip()
+
+
+def _uses_qwen_voices() -> bool:
+    provider = (os.getenv("TTS_PROVIDER") or "").strip().lower()
+    model = _tts_model().lower()
+    return provider in {"qwen", "dashscope"} or "qwen" in model
+
+
+def _default_voice_map() -> dict[str, str]:
+    if _uses_qwen_voices():
+        return dict(_DEFAULT_VOICE_MAP_QWEN)
+    return dict(_DEFAULT_VOICE_MAP_OPENAI)
+
+
+def _known_provider_voices() -> frozenset[str]:
+    return _OPENAI_PROVIDER_VOICES | _QWEN_PROVIDER_VOICES
+
+
 def _settings() -> tuple[str, str, str]:
     api_key = (os.getenv("TTS_API_KEY") or "").strip()
     base_url = (os.getenv("TTS_BASE_URL") or "").strip().rstrip("/")
-    model = (os.getenv("TTS_MODEL") or "tts-1").strip()
+    model = _tts_model()
     if not api_key or not base_url:
         raise TtsNotConfiguredError(
             "TTS is not configured. Set TTS_API_KEY and TTS_BASE_URL in api/.env"
@@ -59,16 +109,16 @@ def ensure_configured() -> None:
 
 def voice_map() -> dict[str, str]:
     """voice_id → provider voice name."""
+    out = _default_voice_map()
     raw = (os.getenv("TTS_VOICE_MAP") or "").strip()
     if not raw:
-        return dict(_DEFAULT_VOICE_MAP)
+        return out
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RuntimeError("TTS_VOICE_MAP must be valid JSON object") from exc
     if not isinstance(data, dict):
         raise RuntimeError("TTS_VOICE_MAP must be a JSON object")
-    out = dict(_DEFAULT_VOICE_MAP)
     for key, value in data.items():
         if isinstance(key, str) and isinstance(value, str) and key and value:
             out[key] = value
@@ -86,8 +136,9 @@ def resolve_provider_voice(
     else treat bare `voice` as voice_id and map it.
     """
     mapping = voice_map()
+    known = _known_provider_voices() | frozenset(mapping.values())
 
-    if voice and voice.strip() in _KNOWN_PROVIDER_VOICES:
+    if voice and voice.strip() in known:
         vid = voice_id.strip() if voice_id and voice_id.strip() else voice.strip()
         return vid, voice.strip()
 
@@ -99,7 +150,7 @@ def resolve_provider_voice(
         return candidate, mapping[candidate]
 
     # Allow passing a raw provider voice as voice_id for experiments.
-    if candidate in _KNOWN_PROVIDER_VOICES:
+    if candidate in known:
         return candidate, candidate
 
     raise ValueError(f"Unknown voice_id: {candidate}")

@@ -32,6 +32,8 @@ def tts_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TTS_API_KEY", "tts-test-key")
     monkeypatch.setenv("TTS_BASE_URL", "https://tts.test/v1")
     monkeypatch.setenv("TTS_MODEL", "tts-1")
+    monkeypatch.delenv("TTS_PROVIDER", raising=False)
+    monkeypatch.delenv("TTS_VOICE_MAP", raising=False)
 
 
 @pytest.fixture
