@@ -1,4 +1,4 @@
-"""POST /listening: LLM story → TTS → persist (LLM/TTS mocked)."""
+"""POST /listening: LLM story+quiz → TTS → persist (LLM/TTS mocked)."""
 
 from __future__ import annotations
 
@@ -8,21 +8,45 @@ from httpx import HTTPError
 
 from app import db, llm, tts
 from app.main import app
-from app.onboarding import pick_name, pick_voice_id
+from app.onboarding import pick_voice_id
 
 
-STORY = "早上我起床。我洗脸刷牙。然后我吃早饭。我出门上学。今天天气很好。我很高兴。"
+STORY = (
+    "早上我起床。我洗脸刷牙。然后我吃早饭。"
+    "我出门上学。今天天气很好。我很高兴。"
+    "路上我见到朋友。我们一起去学校。"
+)
+
+QUESTIONS = [
+    {
+        "prompt": "我早上做什么？",
+        "choices": ["起床", "睡觉", "旅行"],
+        "answer_index": 0,
+    },
+    {
+        "prompt": "今天天气怎么样？",
+        "choices": ["很冷", "很好", "下雨"],
+        "answer_index": 1,
+    },
+    {
+        "prompt": "我和谁一起去学校？",
+        "choices": ["家人", "老师", "朋友"],
+        "answer_index": 2,
+    },
+]
+
+STORY_PAYLOAD = {"text": STORY, "questions": QUESTIONS}
 
 
 @pytest.fixture
 def listening_client(
     tmp_db, llm_env, tts_env, mock_llm, mock_tts_http, monkeypatch: pytest.MonkeyPatch
 ):
-    async def fake_story(*, level: str, topic_title: str) -> str:
+    async def fake_story(*, level: str, topic_title: str) -> dict:
         mock_llm.append(
             {"kind": "listening_story", "level": level, "topic_title": topic_title}
         )
-        return STORY
+        return dict(STORY_PAYLOAD)
 
     monkeypatch.setattr(llm, "generate_listening_story", fake_story)
     with TestClient(app) as c:
@@ -46,6 +70,12 @@ def test_post_listening_happy_path(
     assert data["text"] == STORY
     assert data["level"] == "hsk1"
     assert data["id"]
+    assert data["attempt"] is None
+    assert len(data["questions"]) == 3
+    for q in data["questions"]:
+        assert "prompt" in q
+        assert len(q["choices"]) == 3
+        assert "answer_index" not in q or q["answer_index"] is None
 
     audio = listening_client.get(f"/listening/{data['id']}/audio")
     assert audio.status_code == 200
@@ -55,6 +85,9 @@ def test_post_listening_happy_path(
 
     listed = listening_client.get("/listening").json()["items"]
     assert any(i["id"] == data["id"] for i in listed)
+    listed_item = next(i for i in listed if i["id"] == data["id"])
+    for q in listed_item["questions"]:
+        assert q.get("answer_index") is None
 
 
 def test_post_listening_unknown_topic_400(listening_client: TestClient) -> None:
@@ -79,9 +112,8 @@ def test_post_listening_llm_not_configured_503(
 ) -> None:
     for key in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"):
         monkeypatch.delenv(key, raising=False)
-    db.create_assistant(
+    db.complete_onboarding(
         gender="female",
-        name=pick_name("female"),
         voice_id=pick_voice_id("female"),
     )
     with TestClient(app) as client:
@@ -104,7 +136,7 @@ def test_post_listening_llm_failure_502(
 ) -> None:
     _onboard(listening_client)
 
-    async def boom(*, level: str, topic_title: str) -> str:
+    async def boom(*, level: str, topic_title: str) -> dict:
         raise RuntimeError("llm down")
 
     monkeypatch.setattr(llm, "generate_listening_story", boom)

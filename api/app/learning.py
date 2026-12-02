@@ -1,6 +1,7 @@
-"""Learning UX helpers: pinyin (pypinyin) + HSK-above-level highlights.
+"""HSK helpers (normalize level, optional pinyin/highlight utilities).
 
-Separate from LLM / STT / TTS. Failures must not break /chat.
+Separate from LLM / TTS. Product UI uses level only; pinyin/highlight
+are unused after chat removal but kept as library helpers.
 Heuristic A: highlight CJK words not in the learner's known HSK band
 (words above current level, or unknown to the small embedded lists).
 """
@@ -182,7 +183,7 @@ def _pinyin_for(text: str) -> str | None:
 
 
 def pinyin_line(text: str) -> str | None:
-    """Full-line pinyin for STT correction prompts (tone marks)."""
+    """Full-line pinyin with tone marks."""
     return _pinyin_for(text)
 
 

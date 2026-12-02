@@ -30,3 +30,46 @@ def get_topic(topic_id: str) -> dict[str, str] | None:
 
 def topics_payload() -> dict[str, Any]:
     return {"topics": list_topics()}
+
+
+def compute_score(
+    *,
+    speed_used_slow: bool,
+    play_count: int,
+    wrong_count: int,
+) -> int:
+    """Оценка понимания 0–10: штрафы за 0.9, повторы и неверные ответы."""
+    speed_penalty = 1 if speed_used_slow else 0
+    replay_penalty = min(max(int(play_count) - 1, 0), 2)
+    answer_penalty = 2 * max(int(wrong_count), 0)
+    return max(0, 10 - speed_penalty - replay_penalty - answer_penalty)
+
+
+def questions_for_client(
+    questions: list[dict[str, Any]],
+    *,
+    include_answers: bool,
+) -> list[dict[str, Any]]:
+    """Публичный вид вопросов: без answer_index до сдачи."""
+    out: list[dict[str, Any]] = []
+    for q in questions:
+        item: dict[str, Any] = {
+            "prompt": q["prompt"],
+            "choices": list(q["choices"]),
+        }
+        if include_answers:
+            item["answer_index"] = q["answer_index"]
+        out.append(item)
+    return out
+
+
+def count_wrong_answers(
+    questions: list[dict[str, Any]], answers: list[int]
+) -> int:
+    if len(answers) != len(questions):
+        raise ValueError("answers length must match questions")
+    wrong = 0
+    for question, selected in zip(questions, answers, strict=True):
+        if int(selected) != int(question["answer_index"]):
+            wrong += 1
+    return wrong

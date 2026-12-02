@@ -1,22 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent, MutableRefObject } from 'react'
+import type { MutableRefObject, ReactNode } from 'react'
 import './App.css'
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000'
 
 type Gender = 'female' | 'male'
 type HskLevel = 'hsk1' | 'hsk2' | 'hsk3'
-type AppMode = 'hub' | 'chat' | 'listening'
 
 const HSK_OPTIONS: HskLevel[] = ['hsk1', 'hsk2', 'hsk3']
-
-type Assistant = {
-  gender: Gender
-  name: string
-  voice_id: string
-  self_facts: string[]
-  created_at: string
-}
 
 type UserProfile = {
   id: string
@@ -24,54 +15,33 @@ type UserProfile = {
   notes: string[]
   interests: string[]
   display_name: string | null
-}
-
-type SessionMessage = {
-  id?: number
-  role: 'user' | 'assistant'
-  content: string
-  created_at?: string
-}
-
-type Session = {
-  id: string
-  user_id: string
-  started_at: string
-  ended_at: string | null
-  messages?: SessionMessage[]
+  gender: Gender | null
+  voice_id: string | null
 }
 
 type MeResponse = {
-  assistant: Assistant | null
   user: UserProfile
   needs_onboarding: boolean
-  active_session: Session | null
 }
-
-type ChatSegment = {
-  text: string
-  pinyin: string | null
-  highlight: boolean
-}
-
-type ChatMessage = {
-  role: 'user' | 'assistant'
-  content: string
-  pinyin?: string | null
-  segments?: ChatSegment[] | null
-}
-
-type AddedFacts = {
-  user_notes: string[]
-  user_interests: string[]
-  assistant_self_facts: string[]
-}
-
-type MicState = 'idle' | 'recording' | 'uploading' | 'error'
 
 type ListeningTopic = {
   id: string
   title: string
+}
+
+type ListeningQuestion = {
+  prompt: string
+  choices: string[]
+  answer_index?: number | null
+}
+
+type ListeningAttempt = {
+  score: number
+  wrong_count: number
+  play_count: number
+  speed_used_slow: boolean
+  answers: number[]
+  created_at: string
 }
 
 type ListeningExercise = {
@@ -81,30 +51,30 @@ type ListeningExercise = {
   level: string
   text: string
   created_at: string
+  questions: ListeningQuestion[]
+  attempt: ListeningAttempt | null
 }
 
-const MIC_MIME_CANDIDATES = [
-  'audio/webm;codecs=opus',
-  'audio/webm',
-  'audio/mp4',
-  'audio/ogg;codecs=opus',
-  'audio/ogg',
-]
+type ListeningPlaybackRate = 1 | 0.9
 
-function pickRecorderMime(): string {
-  if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) {
-    return ''
+const LISTENING_RATE_KEY = 'zw.listening.playbackRate'
+
+function readListeningPlaybackRate(): ListeningPlaybackRate {
+  try {
+    const raw = localStorage.getItem(LISTENING_RATE_KEY)
+    if (raw === '0.9') return 0.9
+  } catch {
+    /* ignore */
   }
-  return MIC_MIME_CANDIDATES.find((t) => MediaRecorder.isTypeSupported(t)) ?? ''
+  return 1
 }
 
-function extensionForMime(mime: string): string {
-  const base = mime.split(';', 1)[0].trim().toLowerCase()
-  if (base.includes('mp4') || base.includes('m4a')) return 'mp4'
-  if (base.includes('ogg')) return 'ogg'
-  if (base.includes('mpeg') || base.includes('mp3')) return 'mp3'
-  if (base.includes('wav')) return 'wav'
-  return 'webm'
+function writeListeningPlaybackRate(rate: ListeningPlaybackRate) {
+  try {
+    localStorage.setItem(LISTENING_RATE_KEY, rate === 0.9 ? '0.9' : '1')
+  } catch {
+    /* ignore */
+  }
 }
 
 async function readError(res: Response): Promise<string> {
@@ -115,23 +85,6 @@ async function readError(res: Response): Promise<string> {
     /* ignore */
   }
   return `HTTP ${res.status}`
-}
-
-function messagesFromSession(session: Session | null | undefined): ChatMessage[] {
-  if (!session?.messages?.length) return []
-  return session.messages
-    .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => ({ role: m.role, content: m.content }))
-}
-
-function summarizeAdded(added: AddedFacts): string {
-  const parts: string[] = []
-  if (added.user_notes.length) parts.push(`关于你：${added.user_notes.join('、')}`)
-  if (added.user_interests.length) parts.push(`兴趣：${added.user_interests.join('、')}`)
-  if (added.assistant_self_facts.length) {
-    parts.push(`关于助手：${added.assistant_self_facts.join('、')}`)
-  }
-  return parts.length ? parts.join(' · ') : '这次没有新的长期记忆。'
 }
 
 function levelLabel(level: string | undefined): string {
@@ -149,31 +102,6 @@ function formatExerciseTime(iso: string): string {
   })
 }
 
-function AssistantBubbleText({
-  content,
-  segments,
-}: {
-  content: string
-  segments?: ChatSegment[] | null
-}) {
-  if (segments?.length) {
-    return (
-      <div className="bubble-text">
-        {segments.map((seg, i) =>
-          seg.highlight ? (
-            <mark key={i} className="word-new" title={seg.pinyin ?? undefined}>
-              {seg.text}
-            </mark>
-          ) : (
-            <span key={i}>{seg.text}</span>
-          ),
-        )}
-      </div>
-    )
-  }
-  return <div className="bubble-text">{content}</div>
-}
-
 function ListeningMode({
   busy,
   setBusy,
@@ -183,7 +111,7 @@ function ListeningMode({
   stopAudio,
   audioRef,
   objectUrlRef,
-  onBack,
+  levelPicker,
 }: {
   busy: boolean
   setBusy: (v: boolean) => void
@@ -193,7 +121,7 @@ function ListeningMode({
   stopAudio: () => void
   audioRef: MutableRefObject<HTMLAudioElement | null>
   objectUrlRef: MutableRefObject<string | null>
-  onBack: () => void
+  levelPicker: ReactNode
 }) {
   const [topics, setTopics] = useState<ListeningTopic[]>([])
   const [history, setHistory] = useState<ListeningExercise[]>([])
@@ -202,6 +130,30 @@ function ListeningMode({
   const [loadingLists, setLoadingLists] = useState(true)
   const [playing, setPlaying] = useState(false)
   const [audioError, setAudioError] = useState<string | null>(null)
+  const [playbackRate, setPlaybackRate] = useState<ListeningPlaybackRate>(() =>
+    readListeningPlaybackRate(),
+  )
+  const [speedUsedSlow, setSpeedUsedSlow] = useState(false)
+  const [playCount, setPlayCount] = useState(0)
+  const [selectedAnswers, setSelectedAnswers] = useState<(number | null)[]>([
+    null,
+    null,
+    null,
+  ])
+  const [submitting, setSubmitting] = useState(false)
+
+  const attemptDone = Boolean(current?.attempt)
+  const hasQuiz = (current?.questions?.length ?? 0) === 3
+  const quizVisible = hasQuiz && (playCount >= 1 || attemptDone)
+  const canRevealText = attemptDone || !hasQuiz
+  const allAnswered = selectedAnswers.every((a) => a !== null)
+
+  function applyPlaybackRate(rate: ListeningPlaybackRate) {
+    setPlaybackRate(rate)
+    writeListeningPlaybackRate(rate)
+    if (audioRef.current) audioRef.current.playbackRate = rate
+    if (rate === 0.9 && !attemptDone) setSpeedUsedSlow(true)
+  }
 
   async function refreshHistory(): Promise<ListeningExercise[]> {
     const res = await fetch(`${API_BASE}/listening`)
@@ -239,11 +191,30 @@ function ListeningMode({
     }
   }, [setError])
 
-  async function playExerciseAudio(exerciseId: string) {
+  function resetAttemptState(exercise: ListeningExercise) {
+    setPlaybackRate(readListeningPlaybackRate())
+    setSpeedUsedSlow(Boolean(exercise.attempt?.speed_used_slow))
+    setPlayCount(exercise.attempt?.play_count ?? 0)
+    setSelectedAnswers(
+      exercise.attempt ? exercise.attempt.answers.map((a) => a) : [null, null, null],
+    )
+    setTextVisible(Boolean(exercise.attempt) || (exercise.questions?.length ?? 0) !== 3)
+    setAudioError(null)
+  }
+
+  async function playExerciseAudio(
+    exerciseId: string,
+    rate: ListeningPlaybackRate,
+    opts?: { countTowardScore?: boolean },
+  ) {
     markUserGesture()
     setAudioError(null)
     stopAudio()
     setPlaying(true)
+    if (opts?.countTowardScore) {
+      setPlayCount((n) => n + 1)
+      if (rate === 0.9) setSpeedUsedSlow(true)
+    }
     try {
       const res = await fetch(`${API_BASE}/listening/${exerciseId}/audio`)
       if (!res.ok) throw new Error(await readError(res))
@@ -251,6 +222,7 @@ function ListeningMode({
       const url = URL.createObjectURL(blob)
       objectUrlRef.current = url
       const audio = new Audio(url)
+      audio.playbackRate = rate
       audioRef.current = audio
       audio.onended = () => {
         setPlaying(false)
@@ -269,14 +241,12 @@ function ListeningMode({
     }
   }
 
-  function openExercise(exercise: ListeningExercise, opts?: { autoplay?: boolean }) {
+  function openExercise(exercise: ListeningExercise) {
     markUserGesture()
+    stopAudio()
+    setPlaying(false)
     setCurrent(exercise)
-    setTextVisible(false)
-    setAudioError(null)
-    if (opts?.autoplay) {
-      void playExerciseAudio(exercise.id)
-    }
+    resetAttemptState(exercise)
   }
 
   async function generateForTopic(topicId: string) {
@@ -284,7 +254,6 @@ function ListeningMode({
     setBusy(true)
     setError(null)
     setAudioError(null)
-    setTextVisible(false)
     try {
       const res = await fetch(`${API_BASE}/listening`, {
         method: 'POST',
@@ -294,7 +263,7 @@ function ListeningMode({
       if (!res.ok) throw new Error(await readError(res))
       const exercise = (await res.json()) as ListeningExercise
       await refreshHistory()
-      openExercise(exercise, { autoplay: true })
+      openExercise(exercise)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось создать упражнение')
     } finally {
@@ -302,18 +271,39 @@ function ListeningMode({
     }
   }
 
+  async function submitAttempt() {
+    if (!current || attemptDone || !hasQuiz || !allAnswered) return
+    markUserGesture()
+    setSubmitting(true)
+    setError(null)
+    try {
+      const res = await fetch(`${API_BASE}/listening/${current.id}/attempt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          speed_used_slow: speedUsedSlow,
+          play_count: playCount,
+          answers: selectedAnswers as number[],
+        }),
+      })
+      if (!res.ok) throw new Error(await readError(res))
+      const updated = (await res.json()) as ListeningExercise
+      setCurrent(updated)
+      setTextVisible(true)
+      await refreshHistory()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сдать ответы')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
   return (
     <main className="app listening">
-      <header className="chat-header">
-        <div className="chat-header-row">
-          <div>
-            <h1>听力</h1>
-            <p className="tagline">听短文，先听再看文字</p>
-          </div>
-          <button type="button" className="end-session" disabled={busy} onClick={onBack}>
-            返回
-          </button>
-        </div>
+      <header className="screen-header">
+        <h1>听力</h1>
+        <p className="tagline">听短文，回答问题，再看文字</p>
+        {levelPicker}
       </header>
 
       {loadingLists ? (
@@ -328,7 +318,7 @@ function ListeningMode({
                   key={topic.id}
                   type="button"
                   className="topic-btn"
-                  disabled={busy}
+                  disabled={busy || submitting}
                   onClick={() => void generateForTopic(topic.id)}
                 >
                   {topic.title}
@@ -342,21 +332,52 @@ function ListeningMode({
               <h2 className="section-title">{current.topic_title}</h2>
               <p className="muted exercise-meta">
                 {levelLabel(current.level)} · {formatExerciseTime(current.created_at)}
+                {current.attempt ? ` · ${current.attempt.score}/10` : ''}
               </p>
               <div className="listening-controls">
                 <button
                   type="button"
                   className="listen"
-                  disabled={busy}
+                  disabled={busy || submitting}
                   aria-pressed={playing}
-                  onClick={() => void playExerciseAudio(current.id)}
+                  onClick={() =>
+                    void playExerciseAudio(current.id, playbackRate, {
+                      countTowardScore: !current.attempt,
+                    })
+                  }
                 >
                   {playing ? '…' : '听'}
                 </button>
+                <div className="speed-toggle" role="group" aria-label="Playback speed">
+                  <button
+                    type="button"
+                    className="speed-btn"
+                    disabled={busy || submitting || attemptDone}
+                    aria-pressed={playbackRate === 1}
+                    onClick={() => {
+                      markUserGesture()
+                      applyPlaybackRate(1)
+                    }}
+                  >
+                    1.0×
+                  </button>
+                  <button
+                    type="button"
+                    className="speed-btn"
+                    disabled={busy || submitting || attemptDone}
+                    aria-pressed={playbackRate === 0.9}
+                    onClick={() => {
+                      markUserGesture()
+                      applyPlaybackRate(0.9)
+                    }}
+                  >
+                    0.9×
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="text-toggle"
-                  disabled={busy}
+                  disabled={busy || submitting || !canRevealText}
                   aria-pressed={textVisible}
                   onClick={() => {
                     markUserGesture()
@@ -366,11 +387,89 @@ function ListeningMode({
                   {textVisible ? '隐藏文字' : '显示文字'}
                 </button>
               </div>
-              {textVisible ? (
+              {!attemptDone && (
+                <p className="muted play-meta">
+                  播放 {playCount}
+                  {speedUsedSlow ? ' · 曾用 0.9×' : ''}
+                </p>
+              )}
+              {textVisible && canRevealText ? (
                 <p className="listening-text">{current.text}</p>
               ) : (
-                <p className="muted listening-text-hidden">文字已隐藏</p>
+                <p className="muted listening-text-hidden">
+                  {canRevealText ? '文字已隐藏' : '答完题后可看文字'}
+                </p>
               )}
+
+              {hasQuiz && !quizVisible && !attemptDone && (
+                <p className="muted quiz-hint">听完第一遍后回答问题</p>
+              )}
+
+              {quizVisible && (
+                <div className="listening-quiz" aria-label="Comprehension quiz">
+                  <h3 className="section-title">理解题</h3>
+                  {current.questions.map((q, qi) => {
+                    const selected = selectedAnswers[qi]
+                    const correct =
+                      typeof q.answer_index === 'number' ? q.answer_index : null
+                    return (
+                      <fieldset key={`${current.id}-q${qi}`} className="quiz-question">
+                        <legend>
+                          {qi + 1}. {q.prompt}
+                        </legend>
+                        <div className="quiz-choices">
+                          {q.choices.map((choice, ci) => {
+                            let choiceClass = 'quiz-choice'
+                            if (attemptDone && correct !== null) {
+                              if (ci === correct) choiceClass += ' correct'
+                              else if (selected === ci) choiceClass += ' wrong'
+                            } else if (selected === ci) {
+                              choiceClass += ' selected'
+                            }
+                            return (
+                              <button
+                                key={`${qi}-${ci}`}
+                                type="button"
+                                className={choiceClass}
+                                disabled={busy || submitting || attemptDone}
+                                aria-pressed={selected === ci}
+                                onClick={() => {
+                                  markUserGesture()
+                                  setSelectedAnswers((prev) => {
+                                    const next = [...prev]
+                                    next[qi] = ci
+                                    return next
+                                  })
+                                }}
+                              >
+                                {choice}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </fieldset>
+                    )
+                  })}
+                  {!attemptDone ? (
+                    <button
+                      type="button"
+                      className="quiz-submit"
+                      disabled={busy || submitting || !allAnswered}
+                      onClick={() => void submitAttempt()}
+                    >
+                      {submitting ? '…' : '提交'}
+                    </button>
+                  ) : (
+                    <p className="quiz-score" role="status">
+                      得分：{current.attempt!.score}/10
+                      {current.attempt!.wrong_count > 0
+                        ? ` · 错 ${current.attempt!.wrong_count}`
+                        : ' · 全对'}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {audioError && (
                 <p className="error tts-error" role="status">
                   听：{audioError}
@@ -390,12 +489,13 @@ function ListeningMode({
                     <button
                       type="button"
                       className={`history-item${current?.id === item.id ? ' active' : ''}`}
-                      disabled={busy}
-                      onClick={() => openExercise(item, { autoplay: true })}
+                      disabled={busy || submitting}
+                      onClick={() => openExercise(item)}
                     >
                       <span className="history-title">{item.topic_title}</span>
                       <span className="history-meta">
                         {levelLabel(item.level)} · {formatExerciseTime(item.created_at)}
+                        {item.attempt ? ` · ${item.attempt.score}/10` : ''}
                       </span>
                     </button>
                   </li>
@@ -414,27 +514,12 @@ function ListeningMode({
 
 function App() {
   const [loadingMe, setLoadingMe] = useState(true)
-  const [assistant, setAssistant] = useState<Assistant | null>(null)
   const [user, setUser] = useState<UserProfile | null>(null)
-  const [sessionId, setSessionId] = useState<string | null>(null)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [ttsError, setTtsError] = useState<string | null>(null)
-  const [sttError, setSttError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [micState, setMicState] = useState<MicState>('idle')
-  const [playingIndex, setPlayingIndex] = useState<number | null>(null)
-  const [sessionSummary, setSessionSummary] = useState<string | null>(null)
-  const [appMode, setAppMode] = useState<AppMode>('hub')
-  const [pendingGreeting, setPendingGreeting] = useState<string | null>(null)
-  // iOS/Safari: Audio.play() / getUserMedia need a prior user gesture.
   const userGestureRef = useRef(false)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const objectUrlRef = useRef<string | null>(null)
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
-  const mediaStreamRef = useRef<MediaStream | null>(null)
-  const recordChunksRef = useRef<BlobPart[]>([])
 
   function markUserGesture() {
     userGestureRef.current = true
@@ -449,86 +534,6 @@ function App() {
       URL.revokeObjectURL(objectUrlRef.current)
       objectUrlRef.current = null
     }
-    setPlayingIndex(null)
-  }
-
-  function releaseMic() {
-    const recorder = mediaRecorderRef.current
-    if (recorder) {
-      // Drop handlers so a forced stop during cleanup does not POST /stt.
-      recorder.ondataavailable = null
-      recorder.onerror = null
-      recorder.onstop = null
-      if (recorder.state !== 'inactive') {
-        try {
-          recorder.stop()
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    mediaRecorderRef.current = null
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop()
-      }
-      mediaStreamRef.current = null
-    }
-    recordChunksRef.current = []
-  }
-
-  async function playAssistantText(text: string, index: number, opts?: { auto?: boolean }) {
-    if (!assistant || !text.trim()) return
-    if (opts?.auto && !userGestureRef.current) return
-
-    markUserGesture()
-    setTtsError(null)
-    stopAudio()
-    setPlayingIndex(index)
-
-    try {
-      const res = await fetch(`${API_BASE}/tts`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text,
-          voice_id: assistant.voice_id,
-        }),
-      })
-      if (!res.ok) throw new Error(await readError(res))
-      const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      objectUrlRef.current = url
-      const audio = new Audio(url)
-      audioRef.current = audio
-      audio.onended = () => {
-        stopAudio()
-      }
-      audio.onerror = () => {
-        setTtsError('播放失败')
-        stopAudio()
-      }
-      await audio.play()
-    } catch (err) {
-      setTtsError(err instanceof Error ? err.message : 'TTS failed')
-      stopAudio()
-    }
-  }
-
-  async function ensureSession(seed?: ChatMessage[]): Promise<Session> {
-    const res = await fetch(`${API_BASE}/sessions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        seed_messages: seed?.map((m) => ({ role: m.role, content: m.content })) ?? [],
-      }),
-    })
-    if (!res.ok) throw new Error(await readError(res))
-    const data = (await res.json()) as { session: Session; created: boolean }
-    setSessionId(data.session.id)
-    setMessages(messagesFromSession(data.session))
-    setSessionSummary(null)
-    return data.session
   }
 
   useEffect(() => {
@@ -539,15 +544,7 @@ function App() {
         if (!res.ok) throw new Error(await readError(res))
         const data = (await res.json()) as MeResponse
         if (cancelled) return
-        setAssistant(data.assistant)
         setUser(data.user)
-        if (data.assistant && data.active_session) {
-          setSessionId(data.active_session.id)
-          setMessages(messagesFromSession(data.active_session))
-          setAppMode('chat')
-        } else if (data.assistant) {
-          setAppMode('hub')
-        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Failed to load profile')
@@ -558,7 +555,6 @@ function App() {
     })()
     return () => {
       cancelled = true
-      releaseMic()
       stopAudio()
     }
   }, [])
@@ -574,65 +570,13 @@ function App() {
         body: JSON.stringify({ gender }),
       })
       if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as {
-        assistant: Assistant
-        user: UserProfile
-        greeting: string | null
-        created: boolean
-      }
-      setAssistant(data.assistant)
+      const data = (await res.json()) as { user: UserProfile; created: boolean }
       setUser(data.user)
-      setPendingGreeting(data.greeting)
-      setAppMode('hub')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Onboarding failed')
     } finally {
       setBusy(false)
     }
-  }
-
-  async function enterChat() {
-    markUserGesture()
-    setBusy(true)
-    setError(null)
-    try {
-      if (sessionId) {
-        setAppMode('chat')
-        return
-      }
-      const seed: ChatMessage[] = pendingGreeting
-        ? [{ role: 'assistant', content: pendingGreeting }]
-        : []
-      await ensureSession(seed)
-      setPendingGreeting(null)
-      setAppMode('chat')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start session')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function enterListening() {
-    markUserGesture()
-    stopAudio()
-    releaseMic()
-    setMicState('idle')
-    setError(null)
-    setTtsError(null)
-    setSttError(null)
-    setAppMode('listening')
-  }
-
-  function backToHub() {
-    markUserGesture()
-    stopAudio()
-    releaseMic()
-    setMicState('idle')
-    setError(null)
-    setTtsError(null)
-    setSttError(null)
-    setAppMode('hub')
   }
 
   async function setLevel(next: HskLevel) {
@@ -649,7 +593,6 @@ function App() {
       if (!res.ok) throw new Error(await readError(res))
       const data = (await res.json()) as MeResponse
       setUser(data.user)
-      if (data.assistant) setAssistant(data.assistant)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update level')
     } finally {
@@ -657,215 +600,8 @@ function App() {
     }
   }
 
-  async function sendChatMessage(text: string) {
-    if (!text || !assistant || !user || !sessionId) return
-
-    const prevMessages = messages
-    const nextHistory = [...messages, { role: 'user' as const, content: text }]
-    setMessages(nextHistory)
-    setDraft('')
-    setBusy(true)
-    setError(null)
-    setTtsError(null)
-    setSttError(null)
-
-    try {
-      const res = await fetch(`${API_BASE}/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: sessionId,
-          message: text,
-        }),
-      })
-      if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as {
-        reply: string
-        pinyin?: string | null
-        segments?: ChatSegment[] | null
-        level?: string
-      }
-      if (data.level && user.level !== data.level) {
-        setUser({ ...user, level: data.level })
-      }
-      const withReply = [
-        ...nextHistory,
-        {
-          role: 'assistant' as const,
-          content: data.reply,
-          pinyin: data.pinyin ?? null,
-          segments: data.segments ?? null,
-        },
-      ]
-      setMessages(withReply)
-      // Autoplay only after a user gesture (Send / mic stop counts). Failures stay in ttsError.
-      void playAssistantText(data.reply, withReply.length - 1, { auto: true })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Chat failed')
-      setMessages(prevMessages)
-      setDraft(text)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function uploadAndSendRecording(blob: Blob, mimeType: string) {
-    setMicState('uploading')
-    setSttError(null)
-    setError(null)
-    try {
-      const ext = extensionForMime(mimeType || blob.type)
-      const form = new FormData()
-      form.append('audio', blob, `recording.${ext}`)
-      if (sessionId) {
-        form.append('session_id', sessionId)
-      }
-      const res = await fetch(`${API_BASE}/stt`, {
-        method: 'POST',
-        body: form,
-      })
-      if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as { text: string; raw_text?: string }
-      const text = (data.text || '').trim()
-      if (!text) throw new Error('空的识别结果')
-      setDraft(text)
-      setMicState('idle')
-      await sendChatMessage(text)
-    } catch (err) {
-      setMicState('error')
-      setSttError(err instanceof Error ? err.message : 'STT failed')
-    }
-  }
-
-  async function startRecording() {
-    if (micState === 'recording' || micState === 'uploading' || busy) return
-    if (typeof MediaRecorder === 'undefined') {
-      setMicState('error')
-      setSttError('此浏览器不支持录音')
-      return
-    }
-    markUserGesture()
-    setSttError(null)
-    setError(null)
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      mediaStreamRef.current = stream
-      const mimeType = pickRecorderMime()
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream)
-      mediaRecorderRef.current = recorder
-      recordChunksRef.current = []
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) recordChunksRef.current.push(ev.data)
-      }
-      recorder.onerror = () => {
-        releaseMic()
-        setMicState('error')
-        setSttError('录音失败')
-      }
-      recorder.onstop = () => {
-        const usedMime = recorder.mimeType || mimeType || 'audio/webm'
-        const chunks = recordChunksRef.current
-        recordChunksRef.current = []
-        if (mediaStreamRef.current) {
-          for (const track of mediaStreamRef.current.getTracks()) {
-            track.stop()
-          }
-          mediaStreamRef.current = null
-        }
-        mediaRecorderRef.current = null
-        const blob = new Blob(chunks, { type: usedMime })
-        if (!blob.size) {
-          setMicState('error')
-          setSttError('录音为空')
-          return
-        }
-        void uploadAndSendRecording(blob, usedMime)
-      }
-      recorder.start()
-      setMicState('recording')
-    } catch (err) {
-      releaseMic()
-      setMicState('error')
-      const msg = err instanceof Error ? err.message : '无法使用麦克风'
-      setSttError(msg.includes('NotAllowed') || msg.includes('Permission')
-        ? '需要麦克风权限'
-        : msg)
-    }
-  }
-
-  function stopRecording() {
-    const recorder = mediaRecorderRef.current
-    if (!recorder || recorder.state === 'inactive') return
-    try {
-      recorder.stop()
-    } catch {
-      releaseMic()
-      setMicState('error')
-      setSttError('停止录音失败')
-    }
-  }
-
-  function toggleRecording() {
-    if (micState === 'recording') {
-      stopRecording()
-      return
-    }
-    if (micState === 'uploading') return
-    void startRecording()
-  }
-
-  async function endSession() {
-    if (!sessionId) return
-    markUserGesture()
-    releaseMic()
-    setMicState('idle')
-    stopAudio()
-    setBusy(true)
-    setError(null)
-    setTtsError(null)
-    setSttError(null)
-    try {
-      const res = await fetch(`${API_BASE}/sessions/${sessionId}/end`, {
-        method: 'POST',
-      })
-      if (!res.ok) throw new Error(await readError(res))
-      const data = (await res.json()) as {
-        assistant: Assistant
-        user: UserProfile
-        added: AddedFacts
-      }
-      setAssistant(data.assistant)
-      setUser(data.user)
-      setSessionSummary(summarizeAdded(data.added))
-      setSessionId(null)
-      setMessages([])
-      setAppMode('hub')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'End session failed')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault()
-    const text = draft.trim()
-    if (!text || busy || micState === 'recording' || micState === 'uploading') return
-    markUserGesture()
-    await sendChatMessage(text)
-  }
-
-  const micBusy = micState === 'recording' || micState === 'uploading'
-  const composerLocked = busy || micBusy
   const currentLevel = (user?.level || 'hsk1').toLowerCase() as HskLevel
-
-  function micLabel(): string {
-    if (micState === 'recording') return '停止'
-    if (micState === 'uploading') return '…'
-    return '说'
-  }
+  const needsOnboarding = !user?.gender || !user?.voice_id
 
   function LevelPicker({ disabled }: { disabled?: boolean }) {
     return (
@@ -895,11 +631,11 @@ function App() {
     )
   }
 
-  if (!assistant) {
+  if (needsOnboarding) {
     return (
       <main className="app">
         <h1>zhongwen-assistant</h1>
-        <p className="tagline">Choose your tutor’s gender. We’ll pick a Chinese name.</p>
+        <p className="tagline">Choose a voice for listening exercises.</p>
         <div className="gender-row">
           <button type="button" disabled={busy} onClick={() => chooseGender('female')}>
             Female
@@ -908,141 +644,24 @@ function App() {
             Male
           </button>
         </div>
-        {busy && <p className="muted">Creating assistant…</p>}
-        {error && <p className="error">{error}</p>}
-      </main>
-    )
-  }
-
-  if (appMode === 'listening') {
-    return (
-      <ListeningMode
-        busy={busy}
-        setBusy={setBusy}
-        error={error}
-        setError={setError}
-        markUserGesture={markUserGesture}
-        stopAudio={stopAudio}
-        audioRef={audioRef}
-        objectUrlRef={objectUrlRef}
-        onBack={backToHub}
-      />
-    )
-  }
-
-  if (appMode === 'hub' || !sessionId) {
-    return (
-      <main className="app">
-        <h1>{assistant.name}</h1>
-        <p className="tagline">
-          {assistant.gender === 'female' ? '女' : '男'} · {levelLabel(user?.level)}
-        </p>
-        <LevelPicker />
-        {sessionSummary && (
-          <p className="summary" role="status">
-            已保存：{sessionSummary}
-          </p>
-        )}
-        <p className="tagline hub-prompt">选择练习方式</p>
-        <div className="mode-row">
-          <button type="button" disabled={busy} onClick={() => void enterChat()}>
-            {busy ? '…' : '对话'}
-          </button>
-          <button type="button" disabled={busy} onClick={enterListening}>
-            听力
-          </button>
-        </div>
+        {busy && <p className="muted">Saving voice…</p>}
         {error && <p className="error">{error}</p>}
       </main>
     )
   }
 
   return (
-    <main className="app chat">
-      <header className="chat-header">
-        <div className="chat-header-row">
-          <div>
-            <h1>{assistant.name}</h1>
-            <p className="tagline">
-              {assistant.gender === 'female' ? '女' : '男'} · {levelLabel(user?.level)}
-            </p>
-          </div>
-          <button
-            type="button"
-            className="end-session"
-            disabled={busy}
-            onClick={endSession}
-          >
-            结束会话
-          </button>
-        </div>
-        <LevelPicker disabled={micBusy} />
-      </header>
-
-      <div className="transcript" aria-live="polite">
-        {messages.length === 0 && (
-          <p className="muted">Say 你好 to start practicing.</p>
-        )}
-        {messages.map((m, i) => (
-          <div key={`${m.role}-${i}`} className={`bubble ${m.role}`}>
-            {m.role === 'assistant' ? (
-              <AssistantBubbleText content={m.content} segments={m.segments} />
-            ) : (
-              <div className="bubble-text">{m.content}</div>
-            )}
-            {m.role === 'assistant' && m.pinyin && (
-              <div className="bubble-pinyin">{m.pinyin}</div>
-            )}
-            {m.role === 'assistant' && (
-              <button
-                type="button"
-                className="listen"
-                disabled={busy && playingIndex !== i}
-                aria-label="听"
-                aria-pressed={playingIndex === i}
-                onClick={() => void playAssistantText(m.content, i)}
-              >
-                {playingIndex === i ? '…' : '听'}
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <form className="composer" onSubmit={onSubmit}>
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="输入中文…"
-          disabled={composerLocked}
-        />
-        <button
-          type="button"
-          className={`mic${micState === 'recording' ? ' recording' : ''}`}
-          disabled={busy || micState === 'uploading'}
-          aria-label={micState === 'recording' ? '停止录音' : '语音输入'}
-          aria-pressed={micState === 'recording'}
-          onClick={toggleRecording}
-        >
-          {micLabel()}
-        </button>
-        <button type="submit" disabled={composerLocked || !draft.trim()}>
-          {busy ? '…' : 'Send'}
-        </button>
-      </form>
-
-      {sttError && (
-        <p className="error stt-error" role="status">
-          说：{sttError}
-        </p>
-      )}
-      {ttsError && (
-        <p className="error tts-error" role="status">
-          听：{ttsError}
-        </p>
-      )}
-      {error && <p className="error">{error}</p>}
-    </main>
+    <ListeningMode
+      busy={busy}
+      setBusy={setBusy}
+      error={error}
+      setError={setError}
+      markUserGesture={markUserGesture}
+      stopAudio={stopAudio}
+      audioRef={audioRef}
+      objectUrlRef={objectUrlRef}
+      levelPicker={<LevelPicker />}
+    />
   )
 }
 

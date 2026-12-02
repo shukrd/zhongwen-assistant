@@ -12,7 +12,7 @@ help:
 	@echo "  make up     — API (:8000) + web (:5173) together"
 	@echo "  make api    — only FastAPI"
 	@echo "  make web    — only Vite"
-	@echo "  make test   — API pytest suite (LLM/TTS/STT mocked)"
+	@echo "  make test   — API pytest suite (LLM/TTS mocked)"
 
 setup: $(VENV)/.installed $(API_DIR)/.env
 	cd $(WEB_DIR) && npm install
@@ -34,7 +34,7 @@ test: $(VENV)/.installed
 $(API_DIR)/.env:
 	@if [ -f .env ]; then cp .env $(API_DIR)/.env; \
 	else cp .env.example $(API_DIR)/.env; \
-	echo "Created $(API_DIR)/.env — fill in LLM_*, TTS_*, STT_*"; fi
+	echo "Created $(API_DIR)/.env — fill in LLM_* and TTS_*"; fi
 
 api: $(VENV)/.installed $(API_DIR)/.env
 	cd $(API_DIR) && .venv/bin/python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000

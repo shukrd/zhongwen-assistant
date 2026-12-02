@@ -1,4 +1,4 @@
-"""OpenAI-compatible audio speech (TTS) client. Separate from LLM/STT modules."""
+"""OpenAI-compatible audio speech (TTS) client. Separate from LLM."""
 
 from __future__ import annotations
 

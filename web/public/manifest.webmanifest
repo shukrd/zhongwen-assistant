@@ -1,7 +1,7 @@
 {
   "name": "zhongwen-assistant",
   "short_name": "zhongwen",
-  "description": "Chinese learning assistant — online practice with voice and text.",
+  "description": "Chinese listening practice — generated stories and quizzes.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
