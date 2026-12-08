@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { MutableRefObject, ReactNode } from 'react'
 import './App.css'
 
-const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8000'
+const apiBaseEnv = import.meta.env.VITE_API_BASE
+const API_BASE =
+  apiBaseEnv === undefined || apiBaseEnv === null
+    ? 'http://localhost:8000'
+    : String(apiBaseEnv)
 
 type Gender = 'female' | 'male'
 type HskLevel = 'hsk1' | 'hsk2' | 'hsk3'

@@ -101,3 +101,7 @@ Web: `http://localhost:5173`. API: `http://localhost:8000`, docs: `http://localh
 ```bash
 make test   # pytest в api/ (временная SQLite, LLM/TTS замоканы)
 ```
+
+### Деплой (Amvera)
+
+Один контейнер (API + собранный web), данные в `/data`: [docs/amvera-deploy.md](docs/amvera-deploy.md).

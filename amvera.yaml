@@ -1,0 +1,7 @@
+# https://docs.amvera.ru/applications/configuration/docker.html
+build:
+  dockerfile: Dockerfile
+
+run:
+  containerPort: 8000
+  persistenceMount: /data

@@ -10,7 +10,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+import os
+
+_DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+def resolve_data_dir() -> Path:
+    """Local dev: api/data. Amvera: env ZH_DATA_DIR or DATA_DIR → /data."""
+    raw = (os.getenv("ZH_DATA_DIR") or os.getenv("DATA_DIR") or "").strip()
+    if raw:
+        return Path(raw)
+    return _DEFAULT_DATA_DIR
+
+
+DATA_DIR = resolve_data_dir()
 DB_PATH = DATA_DIR / "app.db"
 
 Gender = Literal["female", "male"]

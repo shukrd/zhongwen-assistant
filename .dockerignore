@@ -1,0 +1,11 @@
+.git
+.env
+api/.env
+api/.venv
+api/venv
+api/data
+**/__pycache__
+.pytest_cache
+web/node_modules
+web/dist
+**/*.db

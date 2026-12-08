@@ -7,10 +7,13 @@ import sqlite3
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
+from pathlib import Path
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from httpx import HTTPError
 from pydantic import BaseModel, Field
 
@@ -443,4 +446,23 @@ async def synthesize_speech(body: TtsRequest) -> Response:
             "X-Provider-Voice": result.provider_voice,
             "Cache-Control": "no-store",
         },
+    )
+
+
+def _static_dir() -> Path | None:
+    """Amvera/Docker set STATIC_DIR; local dev uses Vite on :5173 without this mount."""
+    raw = (os.getenv("STATIC_DIR") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_dir() else None
+
+
+_static_root = _static_dir()
+if _static_root is not None:
+    # SPA + PWA assets; API routes registered above take precedence.
+    app.mount(
+        "/",
+        StaticFiles(directory=_static_root, html=True),
+        name="frontend",
     )
