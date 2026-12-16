@@ -95,3 +95,19 @@ def mock_tts_http(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 def client(tmp_db, llm_env, mock_llm) -> Iterator[TestClient]:
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture
+def local_app_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Non-production app env (features/env.feature — локальный запуск)."""
+    monkeypatch.setenv("ZH_APP_ENV", "local")
+    monkeypatch.delenv("ZH_LISTENING_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("ZH_QUOTA_TIMEZONE", raising=False)
+
+
+@pytest.fixture
+def production_app_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production app env; daily listening quota applies when implemented."""
+    monkeypatch.setenv("ZH_APP_ENV", "production")
+    monkeypatch.delenv("ZH_LISTENING_DAILY_LIMIT", raising=False)
+    monkeypatch.delenv("ZH_QUOTA_TIMEZONE", raising=False)

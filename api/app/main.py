@@ -18,6 +18,7 @@ from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from . import db
+from . import env_quota
 from . import learning
 from . import listening
 from . import llm
@@ -221,6 +222,11 @@ async def create_listening_exercise(
             status_code=400,
             detail="Onboarding required. POST /onboarding with gender first.",
         )
+
+    try:
+        env_quota.ensure_listening_generation_allowed(user_id=user.id)
+    except env_quota.ListeningQuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     try:
         llm.ensure_configured()
