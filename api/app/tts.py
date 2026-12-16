@@ -107,21 +107,54 @@ def ensure_configured() -> None:
     _settings()
 
 
+def _parse_voice_map_pairs(raw: str) -> dict[str, str]:
+    """Amvera-safe override: voice_id:provider_voice comma-separated (no JSON quotes)."""
+    out: dict[str, str] = {}
+    for chunk in raw.split(","):
+        piece = chunk.strip()
+        if not piece:
+            continue
+        if ":" not in piece:
+            raise RuntimeError(
+                "TTS_VOICE_MAP_PAIRS: ожидается voice_id:provider_voice через запятую"
+            )
+        voice_id, _, provider_voice = piece.partition(":")
+        voice_id = voice_id.strip()
+        provider_voice = provider_voice.strip()
+        if not voice_id or not provider_voice:
+            raise RuntimeError(
+                "TTS_VOICE_MAP_PAIRS: пустой voice_id или provider_voice"
+            )
+        out[voice_id] = provider_voice
+    return out
+
+
+def _parse_json_object_env(raw: str, *, name: str) -> dict[str, Any]:
+    """Parse JSON object from env; tolerate one layer of outer quotes (PaaS UIs)."""
+    text = raw.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{name} must be valid JSON object") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{name} must be a JSON object")
+    return data
+
+
 def voice_map() -> dict[str, str]:
     """voice_id → provider voice name."""
     out = _default_voice_map()
-    raw = (os.getenv("TTS_VOICE_MAP") or "").strip()
-    if not raw:
-        return out
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("TTS_VOICE_MAP must be valid JSON object") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError("TTS_VOICE_MAP must be a JSON object")
-    for key, value in data.items():
-        if isinstance(key, str) and isinstance(value, str) and key and value:
-            out[key] = value
+    pairs_raw = (os.getenv("TTS_VOICE_MAP_PAIRS") or "").strip()
+    if pairs_raw:
+        out.update(_parse_voice_map_pairs(pairs_raw))
+    json_raw = (os.getenv("TTS_VOICE_MAP") or "").strip()
+    if json_raw:
+        data = _parse_json_object_env(json_raw, name="TTS_VOICE_MAP")
+        for key, value in data.items():
+            if isinstance(key, str) and isinstance(value, str) and key and value:
+                out[key] = value
     return out
 
 

@@ -21,6 +21,8 @@
 | `TTS_BASE_URL` | `https://api.aitunnel.ru/v1` | |
 | `TTS_MODEL` | `qwen-audio-3.0-tts-plus` | при необходимости |
 | `TTS_PROVIDER` | `qwen` | если Qwen |
+| `TTS_VOICE_MAP_PAIRS` | `zh-CN-female-1:longanlingxin,zh-CN-male-1:longanlufeng` | кастомный маппинг голосов **без кавычек** (в UI Amvera нельзя сохранить JSON в `TTS_VOICE_MAP`) |
+| `TTS_VOICE_MAP` | — | **не задавать в Amvera**; локально в `api/.env` — JSON. На проде при Qwen обычно достаточно `TTS_PROVIDER=qwen` и дефолтов в коде |
 | `CORS_ORIGINS` | `https://ваш-домен.amvera.app` | опционально при одном домене |
 | `ZH_DATA_DIR` | `/data` | уже в Dockerfile; дублировать в UI для ясности |
 

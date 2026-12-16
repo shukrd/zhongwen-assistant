@@ -46,6 +46,24 @@ def test_resolve_qwen_provider_voice(monkeypatch: pytest.MonkeyPatch) -> None:
     assert voice == "longanlufeng"
 
 
+def test_voice_map_pairs_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TTS_VOICE_MAP", raising=False)
+    monkeypatch.setenv(
+        "TTS_VOICE_MAP_PAIRS",
+        "zh-CN-female-1:shimmer,zh-CN-male-1:echo",
+    )
+    assert tts.voice_map()["zh-CN-female-1"] == "shimmer"
+    assert tts.voice_map()["zh-CN-male-1"] == "echo"
+
+
+def test_voice_map_strips_outer_quotes_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "TTS_VOICE_MAP",
+        '\'{"zh-CN-female-1":"shimmer","zh-CN-male-1":"echo"}\'',
+    )
+    assert tts.voice_map()["zh-CN-female-1"] == "shimmer"
+
+
 def test_resolve_provider_voice_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(
         "TTS_VOICE_MAP",
